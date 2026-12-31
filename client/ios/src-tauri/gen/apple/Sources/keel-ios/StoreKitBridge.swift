@@ -97,6 +97,22 @@ private struct BridgeFinishResult: Encodable {
     let finished: Bool
 }
 
+private struct BridgeSubscriptionAuditChain: Encodable {
+    let originalTransactionId: String
+    let productId: String
+    let state: String
+    let expiresAtMs: Int64?
+    let revokedAtMs: Int64?
+}
+
+private struct BridgeSubscriptionAuditResult: Encodable {
+    let chains: [BridgeSubscriptionAuditChain]
+}
+
+private struct BridgeDiscardQueuedResult: Encodable {
+    let discarded: Int
+}
+
 private struct BridgeManageResult: Encodable {}
 
 private struct ErrorPayload: Encodable {
@@ -295,6 +311,36 @@ private final class PendingTransactionStore {
     func markDelivered(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
         lock.lock()
+        markDeliveredLocked(ids)
+        lock.unlock()
+    }
+
+    /// Drops queued copies for exact transaction ids or a fallback original id
+    /// and remembers the dropped ids as delivered so a concurrent listener
+    /// cannot re-enqueue them. Returns how many transaction ids were touched.
+    func discard(transactionIds: Set<String>, originalIds: Set<String>) -> Int {
+        var ids = transactionIds
+        lock.lock()
+        if !originalIds.isEmpty {
+            for transaction in transactions {
+                let id = String(transaction.id)
+                if originalIds.contains(String(transaction.originalID)) {
+                    ids.insert(id)
+                }
+            }
+        }
+        if !ids.isEmpty {
+            transactions.removeAll { ids.contains(String($0.id)) }
+            for id in ids {
+                queued.remove(id)
+            }
+            markDeliveredLocked(ids)
+        }
+        lock.unlock()
+        return ids.count
+    }
+
+    private func markDeliveredLocked(_ ids: Set<String>) {
         for id in ids {
             if delivered.insert(id).inserted {
                 deliveredOrder.append(id)
@@ -307,7 +353,6 @@ private final class PendingTransactionStore {
                 transactions.removeAll { String($0.id) == id }
             }
         }
-        lock.unlock()
     }
 }
 
@@ -411,6 +456,337 @@ func keelStoreKitProducts(
             sendSuccess(callback, context, mapped)
         } catch {
             sendFailure(callback, context, code: "products_failed")
+        }
+    }
+}
+
+private struct SubscriptionAuditBridgeError: Error {
+    let code: String
+}
+
+private func iapMillis(_ date: Date?) -> Int64? {
+    date.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
+}
+
+private func iapRenewalStateLabel(
+    _ state: Product.SubscriptionInfo.RenewalState
+) -> String {
+    switch state {
+    case .subscribed:
+        return "active"
+    case .inGracePeriod:
+        return "grace"
+    case .inBillingRetryPeriod:
+        return "billing_retry"
+    case .expired:
+        return "expired"
+    case .revoked:
+        return "revoked"
+    default:
+        return "unknown"
+    }
+}
+
+// BEGIN pure audit aggregation
+struct IapAuditTransaction: Equatable {
+    let id: String
+    let originalId: String
+    let productId: String
+    let purchaseDate: Date
+    let expirationDate: Date?
+    let revocationDate: Date?
+    let isUpgraded: Bool
+}
+
+struct IapAuditStatus: Equatable {
+    let transactionId: String
+    let state: String
+}
+
+func iapAuditStateRank(_ state: String) -> Int {
+    switch state {
+    case "revoked":
+        return 0
+    case "active":
+        return 1
+    case "grace":
+        return 2
+    case "billing_retry":
+        return 3
+    case "expired":
+        return 4
+    default:
+        return 5
+    }
+}
+
+private func iapCompareAuditIds(_ left: String, _ right: String) -> Int {
+    if let leftId = UInt64(left), let rightId = UInt64(right) {
+        if leftId == rightId { return 0 }
+        return leftId > rightId ? 1 : -1
+    }
+    if left == right { return 0 }
+    return left > right ? 1 : -1
+}
+
+func iapIsNewerAuditTransaction(
+    _ left: IapAuditTransaction,
+    _ right: IapAuditTransaction
+) -> Bool {
+    if left.purchaseDate != right.purchaseDate {
+        return left.purchaseDate > right.purchaseDate
+    }
+    let leftExpiration = left.expirationDate ?? Date.distantPast
+    let rightExpiration = right.expirationDate ?? Date.distantPast
+    if leftExpiration != rightExpiration {
+        return leftExpiration > rightExpiration
+    }
+    return iapCompareAuditIds(left.id, right.id) > 0
+}
+
+func iapNewestAuditTransaction(
+    _ transactions: [IapAuditTransaction]
+) -> IapAuditTransaction? {
+    transactions.reduce(nil) { best, candidate in
+        guard let best else { return candidate }
+        return iapIsNewerAuditTransaction(candidate, best) ? candidate : best
+    }
+}
+
+/// Selects the latest effective transaction in one originalID chain. Purchase
+/// date is the primary order; revoked transactions older than a newer
+/// non-revoked purchase are excluded; an `isUpgraded` old transaction never
+/// overrides a non-upgraded transaction.
+func iapSelectLatestAuditTransaction(
+    _ transactions: [IapAuditTransaction]
+) -> IapAuditTransaction? {
+    var unique: [String: IapAuditTransaction] = [:]
+    for transaction in transactions where unique[transaction.id] == nil {
+        unique[transaction.id] = transaction
+    }
+    let candidates = Array(unique.values)
+    guard !candidates.isEmpty else { return nil }
+
+    let newestNonRevoked = iapNewestAuditTransaction(
+        candidates.filter { $0.revocationDate == nil }
+    )
+    var eligible = candidates
+    if let newestNonRevoked {
+        eligible = candidates.filter { candidate in
+            candidate.revocationDate == nil
+                || candidate.purchaseDate >= newestNonRevoked.purchaseDate
+        }
+    }
+    guard let newest = iapNewestAuditTransaction(eligible) else {
+        return nil
+    }
+    guard newest.isUpgraded else { return newest }
+    let nonUpgraded = eligible.filter { !$0.isUpgraded }
+    return iapNewestAuditTransaction(nonUpgraded) ?? newest
+}
+
+func iapStatusStates(
+    for latest: IapAuditTransaction,
+    from statuses: [IapAuditStatus]
+) -> [String] {
+    statuses
+        .filter { $0.transactionId == latest.id }
+        .map(\.state)
+}
+
+func iapResolveAuditState(
+    latest: IapAuditTransaction,
+    statuses: [IapAuditStatus],
+    now: Date
+) -> String? {
+    let statusStates = iapStatusStates(for: latest, from: statuses)
+    var possibleStates: [String] = []
+    if latest.revocationDate != nil {
+        possibleStates.append("revoked")
+    }
+    if let expirationDate = latest.expirationDate {
+        possibleStates.append(expirationDate > now ? "active" : "expired")
+    }
+    possibleStates.append(contentsOf: statusStates)
+    if statusStates.isEmpty && possibleStates.isEmpty {
+        return nil
+    }
+    return possibleStates.min {
+        iapAuditStateRank($0) < iapAuditStateRank($1)
+    } ?? "unknown"
+}
+// END pure audit aggregation
+
+private func iapAuditTransaction(from transaction: Transaction) -> IapAuditTransaction {
+    IapAuditTransaction(
+        id: String(transaction.id),
+        originalId: String(transaction.originalID),
+        productId: transaction.productID,
+        purchaseDate: transaction.purchaseDate,
+        expirationDate: transaction.expirationDate,
+        revocationDate: transaction.revocationDate,
+        isUpgraded: transaction.isUpgraded
+    )
+}
+
+/// Read-only local StoreKit audit. Never finishes transactions and never calls
+/// `AppStore.sync()` unless the caller explicitly requested a user recheck.
+private func iapRunSubscriptionAudit(
+    productIds: [String],
+    sync: Bool
+) async throws -> BridgeSubscriptionAuditResult {
+    let allowedProductIds = Set(productIds)
+    guard !allowedProductIds.isEmpty else {
+        throw SubscriptionAuditBridgeError(code: "invalid_product")
+    }
+
+    if sync {
+        do {
+            try await AppStore.sync()
+        } catch {
+            if isRestoreCancellation(error) {
+                throw SubscriptionAuditBridgeError(code: "audit_cancelled")
+            }
+            throw SubscriptionAuditBridgeError(code: "audit_failed")
+        }
+    }
+
+    let products: [Product]
+    do {
+        products = try await Product.products(for: productIds)
+    } catch {
+        throw SubscriptionAuditBridgeError(code: "products_failed")
+    }
+    let groupIds = Set(products.compactMap { $0.subscription?.subscriptionGroupID })
+    guard !groupIds.isEmpty else {
+        throw SubscriptionAuditBridgeError(code: "audit_failed")
+    }
+
+    var statuses: [Product.SubscriptionInfo.Status] = []
+    for groupId in groupIds.sorted() {
+        do {
+            let groupStatuses = try await Product.SubscriptionInfo.status(for: groupId)
+            statuses.append(contentsOf: groupStatuses)
+        } catch {
+            throw SubscriptionAuditBridgeError(code: "audit_failed")
+        }
+    }
+
+    var candidatesByOriginalId: [String: [IapAuditTransaction]] = [:]
+    var auditStatuses: [IapAuditStatus] = []
+
+    for status in statuses {
+        let transaction: Transaction
+        switch status.transaction {
+        case .verified(let verified):
+            transaction = verified
+        case .unverified:
+            throw SubscriptionAuditBridgeError(code: "verification_failed")
+        }
+        if case .unverified = status.renewalInfo {
+            throw SubscriptionAuditBridgeError(code: "verification_failed")
+        }
+        guard allowedProductIds.contains(transaction.productID),
+              transaction.ownershipType == .purchased else {
+            continue
+        }
+        let mapped = iapAuditTransaction(from: transaction)
+        candidatesByOriginalId[mapped.originalId, default: []].append(mapped)
+        auditStatuses.append(
+            IapAuditStatus(
+                transactionId: mapped.id,
+                state: iapRenewalStateLabel(status.state)
+            )
+        )
+    }
+
+    for await result in Transaction.all {
+        switch result {
+        case .unverified:
+            throw SubscriptionAuditBridgeError(code: "verification_failed")
+        case .verified(let transaction):
+            guard allowedProductIds.contains(transaction.productID),
+                  transaction.ownershipType == .purchased else {
+                continue
+            }
+            let mapped = iapAuditTransaction(from: transaction)
+            candidatesByOriginalId[mapped.originalId, default: []].append(mapped)
+        }
+    }
+
+    let originalIds = candidatesByOriginalId.keys.sorted()
+    guard originalIds.count <= 4 else {
+        throw SubscriptionAuditBridgeError(code: "audit_failed")
+    }
+
+    let now = Date()
+    var chains: [BridgeSubscriptionAuditChain] = []
+    for originalId in originalIds {
+        let candidates = candidatesByOriginalId[originalId] ?? []
+        guard let latest = iapSelectLatestAuditTransaction(candidates) else {
+            continue
+        }
+        guard let state = iapResolveAuditState(
+            latest: latest,
+            statuses: auditStatuses,
+            now: now
+        ) else {
+            throw SubscriptionAuditBridgeError(code: "audit_failed")
+        }
+        chains.append(
+            BridgeSubscriptionAuditChain(
+                originalTransactionId: originalId,
+                productId: latest.productId,
+                state: state,
+                expiresAtMs: iapMillis(latest.expirationDate),
+                revokedAtMs: iapMillis(latest.revocationDate)
+            )
+        )
+    }
+    return BridgeSubscriptionAuditResult(chains: chains)
+}
+
+/// Local-only read-only subscription audit. `productIds` is a comma-separated
+/// list already validated by Rust; `syncRaw != 0` requests `AppStore.sync()`
+/// only for an explicit user recheck.
+@_cdecl("keel_storekit_subscription_audit")
+func keelStoreKitSubscriptionAudit(
+    _ productIdsPointer: UnsafePointer<CChar>?,
+    _ syncRaw: Int32,
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?
+) {
+    let joined = productIdsPointer.map { String(cString: $0) } ?? ""
+    let ids = joined.split(separator: ",", omittingEmptySubsequences: false).map {
+        String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let sync = syncRaw != 0
+    iapLog("stage=sk_audit_start sync=\(sync)")
+    guard !ids.isEmpty, ids.allSatisfy({ !$0.isEmpty }) else {
+        iapLog("stage=sk_audit_failed reason=invalid_product")
+        sendFailure(callback, context, code: "invalid_product")
+        return
+    }
+    guard Set(ids).count == ids.count else {
+        iapLog("stage=sk_audit_failed reason=duplicate_product")
+        sendFailure(callback, context, code: "invalid_product")
+        return
+    }
+
+    Task {
+        do {
+            let payload = try await iapRunSubscriptionAudit(
+                productIds: ids,
+                sync: sync
+            )
+            iapLog("stage=sk_audit_result chains=\(payload.chains.count)")
+            sendSuccess(callback, context, payload)
+        } catch let error as SubscriptionAuditBridgeError {
+            iapLog("stage=sk_audit_failed reason=\(error.code)")
+            sendFailure(callback, context, code: error.code)
+        } catch {
+            iapLog("stage=sk_audit_failed reason=audit_failed")
+            sendFailure(callback, context, code: "audit_failed")
         }
     }
 }
@@ -734,6 +1110,63 @@ func keelStoreKitPending(
     }
 }
 
+/// Read-only snapshot of verified unfinished transaction ids for one original
+/// transaction id chain. Does not drain `PendingTransactionStore`, mark ids
+/// delivered, or finish anything.
+@_cdecl("keel_storekit_unfinished_snapshot")
+func keelStoreKitUnfinishedSnapshot(
+    _ originalTransactionIdPointer: UnsafePointer<CChar>?,
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?
+) {
+    let originalId = originalTransactionIdPointer.map { String(cString: $0) } ?? ""
+    let trimmed = originalId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.count <= 64 else {
+        iapLog("stage=sk_unfinished_snapshot failed=invalid_transaction")
+        sendFailure(callback, context, code: "invalid_transaction")
+        return
+    }
+    Task {
+        let maxSnapshotIds = 64
+        var ids = Set<String>()
+        var invalid = false
+        var skippedUnverified = 0
+        transactionLoop: for await result in Transaction.unfinished {
+            switch result {
+            case .unverified:
+                skippedUnverified += 1
+            case .verified(let transaction):
+                guard String(transaction.originalID) == trimmed else {
+                    continue
+                }
+                let id = String(transaction.id)
+                guard !id.isEmpty, id.count <= 64, !ids.contains(id) else {
+                    invalid = true
+                    break transactionLoop
+                }
+                ids.insert(id)
+                if ids.count > maxSnapshotIds {
+                    invalid = true
+                    break transactionLoop
+                }
+            }
+        }
+        if skippedUnverified > 0 {
+            iapLog(
+                "stage=sk_unfinished_snapshot unverified_skipped=\(skippedUnverified)"
+            )
+        }
+        if invalid {
+            iapLog("stage=sk_unfinished_snapshot failed=invalid_transaction")
+            sendFailure(callback, context, code: "invalid_transaction")
+            return
+        }
+        let snapshot = ids.sorted()
+        iapLog("stage=sk_unfinished_snapshot count=\(snapshot.count)")
+        sendSuccess(callback, context, snapshot)
+    }
+}
+
 enum FinishTargetKind: Int32 {
     case transaction = 0
     case originalTransaction = 1
@@ -820,4 +1253,39 @@ func keelStoreKitFinish(
         iapLog("stage=sk_finish_result finished=\(finished) target=\(target)")
         sendSuccess(callback, context, BridgeFinishResult(finished: finished))
     }
+}
+
+/// Drops queued copies of already-finished transactions from
+/// `PendingTransactionStore` and marks them delivered. `targetKindRaw` 0 treats
+/// the comma-separated identifiers as exact transaction ids; 1 treats them as
+/// original transaction ids (snapshot-unavailable fallback).
+@_cdecl("keel_storekit_discard_queued")
+func keelStoreKitDiscardQueued(
+    _ identifiersPointer: UnsafePointer<CChar>?,
+    _ targetKindRaw: Int32,
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?
+) {
+    let joined = identifiersPointer.map { String(cString: $0) } ?? ""
+    guard let kind = FinishTargetKind(rawValue: targetKindRaw) else {
+        iapLog("stage=sk_discard_queued failed=invalid_transaction")
+        sendFailure(callback, context, code: "invalid_transaction")
+        return
+    }
+    let tokens = joined.split(separator: ",", omittingEmptySubsequences: false).map {
+        String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    guard !tokens.isEmpty, tokens.allSatisfy({ !$0.isEmpty && $0.count <= 64 }) else {
+        iapLog("stage=sk_discard_queued failed=invalid_transaction")
+        sendFailure(callback, context, code: "invalid_transaction")
+        return
+    }
+    let unique = Set(tokens)
+    let discarded = PendingTransactionStore.shared.discard(
+        transactionIds: kind == .transaction ? unique : [],
+        originalIds: kind == .originalTransaction ? unique : []
+    )
+    let target = kind == .transaction ? "transaction" : "original"
+    iapLog("stage=sk_discard_queued target=\(target) count=\(discarded)")
+    sendSuccess(callback, context, BridgeDiscardQueuedResult(discarded: discarded))
 }

@@ -29,9 +29,11 @@
 //! token or plaintext address) under `secure/` with owner-only permissions and
 //! file protection. Logs carry counts and error classes only.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::future::Future;
 use std::io::Write;
+use std::pin::Pin;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -66,14 +68,20 @@ pub(crate) const PENDING_TRANSACTIONS_EVENT: &str = "keel:purchases-pending";
 pub const PENDING_RETRY_DELAYS_MS: [u64; 6] = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
 
 const PENDING_FILE_VERSION: u32 = 1;
+/// Conflict hint lifetime (7 days); expired hints are pruned on load/read/write.
+pub const CONFLICT_HINT_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_PRODUCT_ID_CHARS: usize = 100;
 const MAX_PRODUCT_IDS: usize = 10;
 const MAX_TRANSACTION_ID_CHARS: usize = 64;
+#[cfg(any(target_os = "ios", test))]
+const MAX_UNFINISHED_SNAPSHOT_IDS: usize = 64;
 const MAX_PENDING_SUBMISSIONS: usize = 32;
 const REPLAY_EVENT_MIN_INTERVAL_MS: u64 = 2_000;
 const SUBMISSION_MIN_INTERVAL_MS: u64 = 6_000;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS: u64 = 60_000;
 const COMPLETED_SUBMISSION_TTL: Duration = Duration::from_secs(600);
+/// Short fallback lifetime when the unfinished snapshot cannot be captured.
+pub(crate) const SUBMISSION_FALLBACK_TTL_MS: u64 = 120_000;
 
 /// Serializes every read-modify-write of the pending-membership store across
 /// the process (direct submissions, replay loops, account erase).
@@ -86,6 +94,15 @@ static PENDING_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// after erase/duress/residual cleanup. Keyed by data dir so unrelated test
 /// directories never interfere.
 static PENDING_WIPE_EPOCHS: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+/// In-memory submission suppression markers keyed by account tag. Batch 2
+/// (submit_owned) populates entries; the table is cleared on account switch,
+/// logout and full wipe so a stale marker can never leak across identities.
+/// Lock order: this table's lock is acquired before `PENDING_STORE_LOCK` and
+/// never held across an `.await`.
+static SUBMISSION_SUPPRESSION_MARKERS: OnceLock<
+    Mutex<HashMap<String, Vec<SubmissionSuppressionMarker>>>,
+> = OnceLock::new();
+static SUBMISSION_MARKER_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static PURCHASES_APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static PURCHASES_STATE: OnceLock<crate::core::CoreState> = OnceLock::new();
 static REPLAY_WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
@@ -201,6 +218,617 @@ pub enum PendingMembershipKind {
     Switch,
 }
 
+/// Minimal persisted conflict hint kind; no transaction ids or addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConflictHintKind {
+    Purchase,
+    Restore,
+    Switch,
+    Unknown,
+}
+
+impl From<PendingMembershipKind> for ConflictHintKind {
+    fn from(kind: PendingMembershipKind) -> Self {
+        match kind {
+            PendingMembershipKind::Purchase => Self::Purchase,
+            PendingMembershipKind::Restore => Self::Restore,
+            PendingMembershipKind::Switch => Self::Switch,
+        }
+    }
+}
+
+/// Whitelist parser for the private `purchases_record_conflict_hint` command.
+pub(crate) fn parse_conflict_hint_kind(raw: &str) -> Option<ConflictHintKind> {
+    match raw {
+        "purchase" => Some(ConflictHintKind::Purchase),
+        "restore" => Some(ConflictHintKind::Restore),
+        "switch" => Some(ConflictHintKind::Switch),
+        "unknown" => Some(ConflictHintKind::Unknown),
+        _ => None,
+    }
+}
+
+/// One account-bucketed conflict hint. Only the kind and epoch milliseconds
+/// are persisted; `Debug` therefore carries no sensitive values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingMembershipConflictHint {
+    pub kind: ConflictHintKind,
+    pub at: u64,
+}
+
+impl PendingMembershipConflictHint {
+    pub fn is_fresh(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.at) < CONFLICT_HINT_TTL_MS
+    }
+}
+
+/// Local-only StoreKit audit state for one subscription chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionAuditState {
+    Active,
+    Grace,
+    BillingRetry,
+    Expired,
+    Revoked,
+    Unknown,
+}
+
+/// One original-transaction chain reported by the local StoreKit audit.
+/// `Debug` redacts the original transaction id.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionAuditChain {
+    pub original_transaction_id: String,
+    pub product_id: String,
+    pub state: SubscriptionAuditState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at_ms: Option<u64>,
+}
+
+impl fmt::Debug for SubscriptionAuditChain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubscriptionAuditChain")
+            .field("original_transaction_id", &"<redacted>")
+            .field("product_id", &self.product_id)
+            .field("state", &self.state)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("revoked_at_ms", &self.revoked_at_ms)
+            .finish()
+    }
+}
+
+/// Read-only local StoreKit subscription audit result. `Debug` carries no
+/// transaction ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionAuditResult {
+    pub chains: Vec<SubscriptionAuditChain>,
+}
+
+/// In-memory submission suppression marker for `submit_owned`. The marker is
+/// registered coarsely with the original transaction id before any await, then
+/// tightened to the unfinished snapshot transaction ids (or falls back to the
+/// original id with a short TTL when the snapshot cannot be captured). After
+/// finish it lingers as a tombstone until the first pending drain confirms the
+/// snapshot ids are absent (or the next probe cleanup). Never persisted and
+/// never logged with ids.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SubmissionSuppressionMarker {
+    id: u64,
+    original_transaction_id: String,
+    snapshot_transaction_ids: Option<BTreeSet<String>>,
+    snapshot_failed: bool,
+    captured_at_ms: u64,
+    fallback_expires_at_ms: Option<u64>,
+    tombstone: bool,
+    finish_bridge_failed: bool,
+}
+
+impl fmt::Debug for SubmissionSuppressionMarker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubmissionSuppressionMarker")
+            .field("id", &self.id)
+            .field("original_transaction_id", &"<redacted>")
+            .field(
+                "snapshot_transaction_ids",
+                &self
+                    .snapshot_transaction_ids
+                    .as_ref()
+                    .map(|ids| format!("<{} ids>", ids.len())),
+            )
+            .field("snapshot_failed", &self.snapshot_failed)
+            .field("captured_at_ms", &self.captured_at_ms)
+            .field("fallback_expires_at_ms", &self.fallback_expires_at_ms)
+            .field("tombstone", &self.tombstone)
+            .field("finish_bridge_failed", &self.finish_bridge_failed)
+            .finish()
+    }
+}
+
+impl SubmissionSuppressionMarker {
+    fn new(id: u64, original_transaction_id: String, now_ms: u64) -> Self {
+        Self {
+            id,
+            original_transaction_id,
+            snapshot_transaction_ids: None,
+            snapshot_failed: false,
+            captured_at_ms: now_ms,
+            fallback_expires_at_ms: None,
+            tombstone: false,
+            finish_bridge_failed: false,
+        }
+    }
+
+    fn is_active(&self, now_ms: u64) -> bool {
+        self.fallback_expires_at_ms
+            .is_none_or(|expires_at| now_ms < expires_at)
+    }
+
+    fn matches_request(&self, request: &AppStoreVerifyRequest, now_ms: u64) -> bool {
+        if !self.is_active(now_ms) {
+            return false;
+        }
+        let Ok(normalized) = normalize_submission(request) else {
+            return false;
+        };
+        let marker_original = self.original_transaction_id.as_str();
+        match &self.snapshot_transaction_ids {
+            // Once the snapshot is available, only its exact transaction ids
+            // are suppressed; an original-id-only request must not match.
+            Some(ids) => normalized
+                .transaction_id
+                .as_deref()
+                .is_some_and(|transaction_id| ids.contains(transaction_id)),
+            None => {
+                normalized.original_transaction_id.as_deref() == Some(marker_original)
+                    || normalized.transaction_id.as_deref() == Some(marker_original)
+            }
+        }
+    }
+
+    fn matches_pending(
+        &self,
+        pending: &PendingPurchaseTransaction,
+        now_ms: u64,
+    ) -> bool {
+        if !self.is_active(now_ms) {
+            return false;
+        }
+        match &self.snapshot_transaction_ids {
+            Some(ids) => ids.contains(&pending.transaction_id),
+            None => {
+                pending.original_transaction_id == self.original_transaction_id
+                    || pending.transaction_id == self.original_transaction_id
+            }
+        }
+    }
+
+    fn matches_chain_ids(&self, original_transaction_id: &str) -> bool {
+        self.original_transaction_id == original_transaction_id
+    }
+
+    #[cfg(test)]
+    fn fallback_ttl_expired_at(&self, now_ms: u64) -> bool {
+        self.fallback_expires_at_ms
+            .is_some_and(|expires_at| now_ms >= expires_at)
+    }
+}
+
+fn suppression_markers(
+) -> MutexGuard<'static, HashMap<String, Vec<SubmissionSuppressionMarker>>> {
+    SUBMISSION_SUPPRESSION_MARKERS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Drops every in-memory suppression marker for one account tag (account
+/// switch/logout). Short-lived lock; never held while touching the store.
+pub(crate) fn clear_suppression_markers_for_account(account_tag: &str) {
+    let normalized = normalize_account_tag(account_tag);
+    let mut markers = suppression_markers();
+    if let Some(tag) = normalized {
+        markers.remove(&tag);
+    } else {
+        markers.remove(account_tag);
+    }
+}
+
+/// Drops all in-memory suppression markers (full wipe/erase/duress).
+pub(crate) fn clear_all_suppression_markers() {
+    suppression_markers().clear();
+}
+
+#[cfg(test)]
+pub(crate) fn suppression_marker_count_for_tests() -> usize {
+    suppression_markers().values().map(Vec::len).sum()
+}
+
+#[cfg(test)]
+pub(crate) fn insert_suppression_marker_for_tests(account_tag: &str) {
+    let key = normalize_account_tag(account_tag).unwrap_or_else(|| account_tag.to_owned());
+    let now_ms = SystemClock::new().now_ms();
+    suppression_markers()
+        .entry(key.clone())
+        .or_default()
+        .push(SubmissionSuppressionMarker::new(0, key, now_ms));
+}
+
+/// Removes staged pending entries for one account. With `Some(snapshot ids)`
+/// only entries whose transaction id is in the snapshot set are removed; with
+/// `None` (coarse capture window / snapshot failure) matching falls back to
+/// `original_transaction_id`. Caller may hold the marker lock (lock order
+/// marker table -> pending store).
+fn remove_pending_chain_entries_locked(
+    data_dir: &Path,
+    account_tag: &str,
+    original_transaction_id: &str,
+    snapshot_transaction_ids: Option<&BTreeSet<String>>,
+    now_ms: u64,
+) {
+    let _guard = pending_lock();
+    let mut store = match load_store_locked(data_dir, now_ms) {
+        Ok(store) => store,
+        Err(_) => {
+            crate::core::log_warn("membership pending chain cleanup failed: store unreadable");
+            return;
+        }
+    };
+    let mut kept = Vec::with_capacity(store.entries.len());
+    let mut removed = false;
+    for entry in store.entries.drain(..) {
+        let entry_matches = match snapshot_transaction_ids {
+            // Snapshot available: only the exact snapshot transaction ids may
+            // be removed; a newer same-chain transaction entry stays staged.
+            Some(ids) => entry
+                .transaction_id
+                .as_deref()
+                .is_some_and(|id| ids.contains(id)),
+            // Coarse capture window / snapshot failure: fall back to original id.
+            None => {
+                entry.transaction_id.as_deref() == Some(original_transaction_id)
+                    || entry.original_transaction_id.as_deref() == Some(original_transaction_id)
+            }
+        };
+        let chain_matches =
+            entry.account_tag.as_deref() == Some(account_tag) && entry_matches;
+        if chain_matches {
+            removed = true;
+            if let Some(key) = entry_origin_key(&entry) {
+                store.origins.remove(&key);
+            }
+        } else {
+            kept.push(entry);
+        }
+    }
+    store.entries = kept;
+    if !removed {
+        return;
+    }
+    if pending_write_locked(
+        data_dir,
+        &store.entries,
+        &store.last_errors,
+        &store.origins,
+        &store.conflict_hints,
+    )
+    .is_ok()
+    {
+        emit_pending_event();
+    } else {
+        crate::core::log_warn("membership pending chain cleanup write failed");
+    }
+}
+
+/// Registers a coarse suppression marker synchronously before the snapshot
+/// await, cancels any in-flight replay, and removes same-chain staged pending
+/// entries under the pending store lock. Returns the marker id.
+pub(crate) fn register_submission_marker(
+    data_dir: &Path,
+    account_tag: &str,
+    original_transaction_id: &str,
+) -> Option<u64> {
+    let tag = normalize_account_tag(account_tag)?;
+    let original = original_transaction_id.trim();
+    if original.is_empty() || original.chars().count() > MAX_TRANSACTION_ID_CHARS {
+        return None;
+    }
+    let original = original.to_owned();
+    cancel_replay("submit_owned");
+    let now_ms = SystemClock::new().now_ms();
+    let marker_id = SUBMISSION_MARKER_SEQUENCE.fetch_add(1, Ordering::SeqCst);
+    let marker = SubmissionSuppressionMarker::new(marker_id, original.clone(), now_ms);
+    {
+        let mut markers = suppression_markers();
+        let bucket = markers.entry(tag.clone()).or_default();
+        bucket.retain(|item| {
+            item.is_active(now_ms) && !item.matches_chain_ids(&original)
+        });
+        bucket.push(marker);
+        remove_pending_chain_entries_locked(data_dir, &tag, &original, None, now_ms);
+    }
+    Some(marker_id)
+}
+
+/// Tightens the marker to the snapshot transaction ids, or records snapshot
+/// failure with the short fallback TTL. A marker cleared by logout/switch/wipe
+/// in the meantime is not re-created.
+pub(crate) fn update_submission_marker_snapshot(
+    data_dir: &Path,
+    account_tag: &str,
+    marker_id: u64,
+    snapshot: Result<Vec<String>, ()>,
+) {
+    let Some(tag) = normalize_account_tag(account_tag) else {
+        return;
+    };
+    let now_ms = SystemClock::new().now_ms();
+    let mut markers = suppression_markers();
+    let Some(marker) = markers
+        .get_mut(&tag)
+        .and_then(|bucket| bucket.iter_mut().find(|item| item.id == marker_id))
+    else {
+        return;
+    };
+    let original = marker.original_transaction_id.clone();
+    match snapshot {
+        Ok(ids) => {
+            let ids: BTreeSet<String> = ids.into_iter().collect();
+            marker.snapshot_transaction_ids = Some(ids.clone());
+            marker.snapshot_failed = false;
+            marker.fallback_expires_at_ms = None;
+            // Tighten staged-entry cleanup to the snapshot transaction ids too
+            // (covers transaction_id-only entries with no original id). Marker
+            // lock is still held: lock order markers -> pending store.
+            remove_pending_chain_entries_locked(
+                data_dir,
+                &tag,
+                &original,
+                Some(&ids),
+                now_ms,
+            );
+        }
+        Err(()) => {
+            marker.snapshot_failed = true;
+            marker.fallback_expires_at_ms =
+                Some(now_ms.saturating_add(SUBMISSION_FALLBACK_TTL_MS));
+        }
+    }
+}
+
+/// Marks a finished marker as a tombstone. Returns false if the marker was
+/// already cleared by logout/switch/wipe.
+pub(crate) fn mark_submission_marker_tombstone(account_tag: &str, marker_id: u64) -> bool {
+    let Some(tag) = normalize_account_tag(account_tag) else {
+        return false;
+    };
+    let mut markers = suppression_markers();
+    if let Some(marker) = markers
+        .get_mut(&tag)
+        .and_then(|bucket| bucket.iter_mut().find(|item| item.id == marker_id))
+    {
+        marker.tombstone = true;
+        true
+    } else {
+        false
+    }
+}
+
+/// Records that a terminal-outcome finish bridge call failed; the marker is
+/// retained by snapshot ids and retried/cleared at the next probe review.
+fn mark_submission_marker_finish_failed(account_tag: &str, marker_id: u64) {
+    let Some(tag) = normalize_account_tag(account_tag) else {
+        return;
+    };
+    let mut markers = suppression_markers();
+    if let Some(marker) = markers
+        .get_mut(&tag)
+        .and_then(|bucket| bucket.iter_mut().find(|item| item.id == marker_id))
+    {
+        marker.finish_bridge_failed = true;
+    }
+}
+
+/// True when an active marker for `account_tag` suppresses this submission.
+/// Used by the Tauri wrapper before any side effect and by the shared
+/// paced/replay submission paths.
+pub(crate) fn submission_suppressed_for(
+    account_tag: Option<&str>,
+    request: &AppStoreVerifyRequest,
+) -> bool {
+    let Some(tag) = account_tag.and_then(normalize_account_tag) else {
+        return false;
+    };
+    let now_ms = SystemClock::new().now_ms();
+    let mut markers = suppression_markers();
+    let Some(bucket) = markers.get_mut(&tag) else {
+        return false;
+    };
+    bucket.retain(|item| item.is_active(now_ms));
+    let suppressed = bucket
+        .iter()
+        .any(|item| item.matches_request(request, now_ms));
+    if bucket.is_empty() {
+        markers.remove(&tag);
+    }
+    suppressed
+}
+
+/// Shared replay-loop pre-check: suppressed items are skipped before any
+/// pacer/HTTP/pending-store side effect.
+fn replay_submission_suppressed(
+    account_tag: Option<&str>,
+    request: &AppStoreVerifyRequest,
+) -> bool {
+    submission_suppressed_for(account_tag, request)
+}
+
+/// Filters drained pending transactions through the in-memory suppression
+/// markers. Active markers hide matching entries; tombstones hide their ids
+/// one last time and are removed once a drain result confirms they are absent.
+pub(crate) fn filter_pending_transactions(
+    raw: Vec<PendingPurchaseTransaction>,
+) -> Vec<PendingPurchaseTransaction> {
+    let now_ms = SystemClock::new().now_ms();
+    let mut markers = suppression_markers();
+    let mut tombstone_hits: HashSet<(String, u64)> = HashSet::new();
+    let mut filtered = Vec::with_capacity(raw.len());
+    for item in raw {
+        let mut suppressed = false;
+        for (tag, bucket) in markers.iter() {
+            for marker in bucket {
+                if marker.matches_pending(&item, now_ms) {
+                    suppressed = true;
+                    if marker.tombstone {
+                        tombstone_hits.insert((tag.clone(), marker.id));
+                    }
+                    break;
+                }
+            }
+            if suppressed {
+                break;
+            }
+        }
+        if !suppressed {
+            filtered.push(item);
+        }
+    }
+    for (tag, bucket) in markers.iter_mut() {
+        bucket.retain(|marker| {
+            if !marker.is_active(now_ms) {
+                return false;
+            }
+            if marker.tombstone {
+                return tombstone_hits.contains(&(tag.clone(), marker.id));
+            }
+            true
+        });
+    }
+    markers.retain(|_, bucket| !bucket.is_empty());
+    filtered
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProbeMarkerCleanupAction {
+    marker_id: u64,
+    identifiers: String,
+    kind: FinishTargetKind,
+    discard_queued: bool,
+}
+
+fn plan_probe_marker_cleanup(account_tag: &str) -> Vec<ProbeMarkerCleanupAction> {
+    let Some(tag) = normalize_account_tag(account_tag) else {
+        return Vec::new();
+    };
+    let now_ms = SystemClock::new().now_ms();
+    let mut markers = suppression_markers();
+    let Some(bucket) = markers.get_mut(&tag) else {
+        return Vec::new();
+    };
+    bucket.retain(|marker| marker.is_active(now_ms));
+    let mut actions = Vec::new();
+    for marker in bucket.iter() {
+        if marker.tombstone {
+            match &marker.snapshot_transaction_ids {
+                Some(ids) if !ids.is_empty() => actions.push(ProbeMarkerCleanupAction {
+                    marker_id: marker.id,
+                    identifiers: ids.iter().cloned().collect::<Vec<_>>().join(","),
+                    kind: FinishTargetKind::Transaction,
+                    discard_queued: true,
+                }),
+                Some(_) => actions.push(ProbeMarkerCleanupAction {
+                    marker_id: marker.id,
+                    identifiers: String::new(),
+                    kind: FinishTargetKind::Transaction,
+                    discard_queued: false,
+                }),
+                None => actions.push(ProbeMarkerCleanupAction {
+                    marker_id: marker.id,
+                    identifiers: marker.original_transaction_id.clone(),
+                    kind: FinishTargetKind::OriginalTransaction,
+                    discard_queued: true,
+                }),
+            }
+        } else if marker.snapshot_failed {
+            // Fallback markers must clear the Swift queued store by original id
+            // before they are dropped at the next probe review.
+            actions.push(ProbeMarkerCleanupAction {
+                marker_id: marker.id,
+                identifiers: marker.original_transaction_id.clone(),
+                kind: FinishTargetKind::OriginalTransaction,
+                discard_queued: true,
+            });
+        } else if marker.finish_bridge_failed {
+            match &marker.snapshot_transaction_ids {
+                Some(ids) if !ids.is_empty() => actions.push(ProbeMarkerCleanupAction {
+                    marker_id: marker.id,
+                    identifiers: ids.iter().cloned().collect::<Vec<_>>().join(","),
+                    kind: FinishTargetKind::Transaction,
+                    discard_queued: true,
+                }),
+                Some(_) => actions.push(ProbeMarkerCleanupAction {
+                    marker_id: marker.id,
+                    identifiers: String::new(),
+                    kind: FinishTargetKind::Transaction,
+                    discard_queued: false,
+                }),
+                None => actions.push(ProbeMarkerCleanupAction {
+                    marker_id: marker.id,
+                    identifiers: String::new(),
+                    kind: FinishTargetKind::Transaction,
+                    discard_queued: false,
+                }),
+            }
+        }
+    }
+    if bucket.is_empty() {
+        markers.remove(&tag);
+    }
+    actions
+}
+
+fn remove_suppression_marker(account_tag: &str, marker_id: u64) {
+    let Some(tag) = normalize_account_tag(account_tag) else {
+        return;
+    };
+    let mut markers = suppression_markers();
+    if let Some(bucket) = markers.get_mut(&tag) {
+        bucket.retain(|marker| marker.id != marker_id);
+        if bucket.is_empty() {
+            markers.remove(&tag);
+        }
+    }
+}
+
+/// Probe-time cleanup: tombstones re-clear the Swift queued store (or confirm
+/// nothing is left to discard) and are removed on success; snapshot-failed
+/// fallback markers clear the Swift queued store by original id and are removed
+/// only after that discard succeeds. No transaction ids are logged.
+pub(crate) async fn cleanup_submission_markers_on_probe(account_tag: Option<&str>) {
+    let Some(tag) = account_tag.and_then(normalize_account_tag) else {
+        return;
+    };
+    for action in plan_probe_marker_cleanup(&tag) {
+        if action.discard_queued {
+            if imp::discard_queued(&action.identifiers, action.kind)
+                .await
+                .is_err()
+            {
+                crate::core::log_warn(
+                    "membership submission marker probe cleanup discard failed",
+                );
+                continue;
+            }
+        }
+        remove_suppression_marker(&tag, action.marker_id);
+    }
+}
+
 /// Entitlement the user had before this pending submission (local-only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -279,6 +907,8 @@ pub struct PendingMembershipSummary {
     pub retry_after_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<PendingMembershipLastError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_hint: Option<PendingMembershipConflictHint>,
 }
 
 impl PendingMembershipSummary {
@@ -292,6 +922,7 @@ impl PendingMembershipSummary {
             started_at: None,
             retry_after_ms: None,
             last_error: None,
+            conflict_hint: None,
         }
     }
 }
@@ -402,6 +1033,10 @@ struct PendingStoreFile {
     /// stores without this map default to manual.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     origins: HashMap<String, PendingSubmissionOrigin>,
+    /// Top-level account-tag bucket of recent conflict hints; absent in old
+    /// files and omitted when empty. Persisted keys contain only account tags.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    conflict_hints: HashMap<String, PendingMembershipConflictHint>,
 }
 
 /// Captured-at-start metadata for recording one submission outcome.
@@ -560,6 +1195,32 @@ fn resolve_product_ids(product_ids: Option<Vec<String>>) -> Result<Vec<String>, 
         return Err(invalid_input());
     }
     Ok(resolved)
+}
+
+/// Validates the local audit product id list without silently deduplicating
+/// (mirrors the Swift bridge's strict `invalid_product` rules): non-empty,
+/// configured plan ids only, trimmed, no duplicates.
+pub(crate) fn validate_audit_product_ids(
+    product_ids: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    if product_ids.is_empty() || product_ids.len() > MAX_PRODUCT_IDS {
+        return Err(invalid_input());
+    }
+    let allowed = resolve_product_ids(None)?;
+    let mut seen = HashSet::new();
+    let mut validated = Vec::with_capacity(product_ids.len());
+    for raw in product_ids {
+        let id = raw.trim().to_owned();
+        if id.is_empty()
+            || id.chars().count() > MAX_PRODUCT_ID_CHARS
+            || !allowed.iter().any(|allowed_id| allowed_id == &id)
+            || !seen.insert(id.clone())
+        {
+            return Err(invalid_input());
+        }
+        validated.push(id);
+    }
+    Ok(validated)
 }
 
 /// A pending submission must carry exactly one trimmed, non-empty id within
@@ -775,7 +1436,9 @@ enum PendingParse {
         entries: Vec<PendingMembershipEntry>,
         last_errors: HashMap<String, PendingMembershipLastError>,
         origins: HashMap<String, PendingSubmissionOrigin>,
+        conflict_hints: HashMap<String, PendingMembershipConflictHint>,
         dropped: usize,
+        conflict_hints_dropped: usize,
     },
     V0 {
         entries: Vec<PendingMembershipEntry>,
@@ -824,7 +1487,9 @@ fn parse_pending_text(text: &str, now_ms: u64) -> Result<PendingParse, CommandEr
             let mut entries = Vec::new();
             let mut last_errors = HashMap::new();
             let mut origins = HashMap::new();
+            let mut conflict_hints = HashMap::new();
             let mut dropped = 0usize;
+            let mut conflict_hints_dropped = 0usize;
             for item in items {
                 let Ok(entry) = serde_json::from_value::<PendingMembershipEntry>(item.clone())
                 else {
@@ -877,11 +1542,37 @@ fn parse_pending_text(text: &str, now_ms: u64) -> Result<PendingParse, CommandEr
                 }
                 Some(_) => dropped += 1,
             }
+            match object.get("conflictHints") {
+                None => {}
+                Some(Value::Object(map)) => {
+                    for (raw_tag, raw_hint) in map {
+                        let Some(tag) = normalize_account_tag(raw_tag) else {
+                            conflict_hints_dropped += 1;
+                            continue;
+                        };
+                        let Ok(hint) =
+                            serde_json::from_value::<PendingMembershipConflictHint>(raw_hint.clone())
+                        else {
+                            conflict_hints_dropped += 1;
+                            continue;
+                        };
+                        if !hint.is_fresh(now_ms) {
+                            conflict_hints_dropped += 1;
+                            continue;
+                        }
+                        conflict_hints.insert(tag, hint);
+                    }
+                }
+                Some(_) => conflict_hints_dropped += 1,
+            }
+            dropped = dropped.saturating_add(conflict_hints_dropped);
             Ok(PendingParse::V1 {
                 entries,
                 last_errors,
                 origins,
+                conflict_hints,
                 dropped,
+                conflict_hints_dropped,
             })
         }
         _ => Ok(PendingParse::Corrupt),
@@ -904,6 +1595,7 @@ fn quarantine_corrupt_locked(data_dir: &Path) -> Result<(), CommandError> {
         &[],
         &HashMap::new(),
         &HashMap::new(),
+        &HashMap::new(),
     )?;
     Ok(())
 }
@@ -919,6 +1611,7 @@ fn load_store_locked(data_dir: &Path, now_ms: u64) -> Result<PendingStoreFile, C
         entries: Vec::new(),
         last_errors: HashMap::new(),
         origins: HashMap::new(),
+        conflict_hints: HashMap::new(),
     };
     let path = pending_path(data_dir);
     let text = match std::fs::read_to_string(&path) {
@@ -931,7 +1624,9 @@ fn load_store_locked(data_dir: &Path, now_ms: u64) -> Result<PendingStoreFile, C
             entries,
             last_errors,
             mut origins,
+            conflict_hints,
             dropped,
+            conflict_hints_dropped: _,
         } => {
             let valid_origins: HashSet<String> =
                 entries.iter().filter_map(entry_origin_key).collect();
@@ -940,7 +1635,13 @@ fn load_store_locked(data_dir: &Path, now_ms: u64) -> Result<PendingStoreFile, C
             let orphan_origins = before_origins.saturating_sub(origins.len());
             let total_dropped = dropped.saturating_add(orphan_origins);
             if total_dropped > 0 {
-                pending_write_locked(data_dir, &entries, &last_errors, &origins)?;
+                pending_write_locked(
+                    data_dir,
+                    &entries,
+                    &last_errors,
+                    &origins,
+                    &conflict_hints,
+                )?;
                 crate::core::log_warn(&format!(
                     "membership pending store dropped {total_dropped} invalid entries"
                 ));
@@ -950,12 +1651,14 @@ fn load_store_locked(data_dir: &Path, now_ms: u64) -> Result<PendingStoreFile, C
                 entries,
                 last_errors,
                 origins,
+                conflict_hints,
             })
         }
         PendingParse::V0 { entries, dropped } => {
             pending_write_locked(
                 data_dir,
                 &entries,
+                &HashMap::new(),
                 &HashMap::new(),
                 &HashMap::new(),
             )?;
@@ -969,6 +1672,7 @@ fn load_store_locked(data_dir: &Path, now_ms: u64) -> Result<PendingStoreFile, C
                 entries,
                 last_errors: HashMap::new(),
                 origins: HashMap::new(),
+                conflict_hints: HashMap::new(),
             })
         }
         PendingParse::Corrupt => {
@@ -1038,15 +1742,23 @@ fn pending_write_locked(
     entries: &[PendingMembershipEntry],
     last_errors: &HashMap<String, PendingMembershipLastError>,
     origins: &HashMap<String, PendingSubmissionOrigin>,
+    conflict_hints: &HashMap<String, PendingMembershipConflictHint>,
 ) -> Result<(), CommandError> {
     let path = pending_path(data_dir);
     let parent = path.parent().ok_or_else(internal)?;
     ensure_pending_parent(parent)?;
+    let now_ms = SystemClock::new().now_ms();
+    let conflict_hints: HashMap<_, _> = conflict_hints
+        .iter()
+        .filter(|(_, hint)| hint.is_fresh(now_ms))
+        .map(|(tag, hint)| (tag.clone(), *hint))
+        .collect();
     let file = PendingStoreFile {
         version: PENDING_FILE_VERSION,
         entries: entries.to_vec(),
         last_errors: last_errors.clone(),
         origins: origins.clone(),
+        conflict_hints,
     };
     let text = serde_json::to_vec(&file).map_err(|_| internal())?;
     let sequence = PENDING_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -1123,6 +1835,11 @@ pub(crate) fn pending_membership_summary(
         return Ok(PendingMembershipSummary::empty());
     };
     let last_error = store.last_errors.get(&tag).copied();
+    let conflict_hint = store
+        .conflict_hints
+        .get(&tag)
+        .copied()
+        .filter(|hint| hint.is_fresh(now_ms));
     let mut matching: Vec<&PendingMembershipEntry> = store
         .entries
         .iter()
@@ -1131,6 +1848,7 @@ pub(crate) fn pending_membership_summary(
     if matching.is_empty() {
         return Ok(PendingMembershipSummary {
             last_error,
+            conflict_hint,
             ..PendingMembershipSummary::empty()
         });
     }
@@ -1157,6 +1875,7 @@ pub(crate) fn pending_membership_summary(
         started_at: Some(first.started_at),
         retry_after_ms: Some(retry_after_ms),
         last_error,
+        conflict_hint,
     })
 }
 
@@ -1179,6 +1898,149 @@ pub(crate) fn clear_last_error(
             &store.entries,
             &store.last_errors,
             &store.origins,
+            &store.conflict_hints,
+        )?;
+        emit_pending_event();
+    }
+    Ok(())
+}
+
+/// Clears both the retained permanent failure code and the conflict hint for
+/// one account under a single store lock. Used only when a new purchase or
+/// manual restore flow starts; `membership_submit_appstore` keeps clearing
+/// only `lastErrors` via [`clear_last_error`].
+pub(crate) fn clear_last_error_and_hint(
+    data_dir: &Path,
+    account_tag: Option<&str>,
+) -> Result<(), CommandError> {
+    let Some(tag) = account_tag.and_then(normalize_account_tag) else {
+        return Ok(());
+    };
+    let now_ms = SystemClock::new().now_ms();
+    let _guard = pending_lock();
+    let mut store = load_store_locked(data_dir, now_ms)?;
+    let cleared_error = store.last_errors.remove(&tag).is_some();
+    let cleared_hint = store.conflict_hints.remove(&tag).is_some();
+    if cleared_error || cleared_hint {
+        pending_write_locked(
+            data_dir,
+            &store.entries,
+            &store.last_errors,
+            &store.origins,
+            &store.conflict_hints,
+        )?;
+        emit_pending_event();
+    }
+    Ok(())
+}
+
+/// Deletes only `conflict_hints[tag]` (never entries, `lastErrors`, `origin`
+/// or `conflict_hints` of other accounts). Missing file is a no-op that never
+/// creates one; a corrupt/unparseable file is never overwritten or
+/// quarantined — an error is returned for the caller to log best-effort.
+pub(crate) fn clear_conflict_hint(
+    data_dir: &Path,
+    account_tag: Option<&str>,
+) -> Result<(), CommandError> {
+    let Some(tag) = account_tag.and_then(normalize_account_tag) else {
+        return Ok(());
+    };
+    let now_ms = SystemClock::new().now_ms();
+    let _guard = pending_lock();
+    let path = pending_path(data_dir);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(internal()),
+    };
+    match parse_pending_text(&text, now_ms)? {
+        PendingParse::V1 {
+            entries,
+            last_errors,
+            origins,
+            mut conflict_hints,
+            conflict_hints_dropped,
+            ..
+        } => {
+            let removed = conflict_hints.remove(&tag).is_some();
+            if removed || conflict_hints_dropped > 0 {
+                pending_write_locked(
+                    data_dir,
+                    &entries,
+                    &last_errors,
+                    &origins,
+                    &conflict_hints,
+                )?;
+                emit_pending_event();
+            }
+            Ok(())
+        }
+        PendingParse::V0 { .. } => Ok(()),
+        PendingParse::Corrupt => Err(internal()),
+    }
+}
+
+/// Idempotently writes `conflict_hints[tag] = { kind, at: now }` for paths
+/// that bypass `record_submission_outcome` (private JS command). Does not
+/// touch entries or `lastErrors`.
+#[cfg(test)]
+pub(crate) fn record_conflict_hint(
+    data_dir: &Path,
+    account_tag: Option<&str>,
+    kind: ConflictHintKind,
+) -> Result<(), CommandError> {
+    let Some(tag) = account_tag.and_then(normalize_account_tag) else {
+        return Ok(());
+    };
+    let now_ms = SystemClock::new().now_ms();
+    let _guard = pending_lock();
+    write_conflict_hint_locked(data_dir, &tag, kind, now_ms)
+}
+
+/// Guarded variant for paths that write a hint after an await: rejects a wipe
+/// epoch change or account switch that happened while in flight, so the store
+/// is never resurrected and an old account tag hint is never persisted.
+pub(crate) fn record_conflict_hint_guarded(
+    data_dir: &Path,
+    account_tag: Option<&str>,
+    kind: ConflictHintKind,
+    expected_wipe_epoch: u64,
+    current_account_tag: Option<&str>,
+) -> Result<(), CommandError> {
+    let Some(tag) = account_tag.and_then(normalize_account_tag) else {
+        return Ok(());
+    };
+    let current = current_account_tag.and_then(normalize_account_tag);
+    if current.as_deref() != Some(tag.as_str()) {
+        return Err(internal());
+    }
+    let now_ms = SystemClock::new().now_ms();
+    let _guard = pending_lock();
+    if pending_wipe_epoch(data_dir) != expected_wipe_epoch {
+        return Err(internal());
+    }
+    write_conflict_hint_locked(data_dir, &tag, kind, now_ms)
+}
+
+fn write_conflict_hint_locked(
+    data_dir: &Path,
+    tag: &str,
+    kind: ConflictHintKind,
+    now_ms: u64,
+) -> Result<(), CommandError> {
+    let mut store = load_store_locked(data_dir, now_ms)?;
+    let hint = PendingMembershipConflictHint {
+        kind,
+        at: now_ms,
+    };
+    if store.conflict_hints.get(tag).copied() != Some(hint) {
+        store.conflict_hints.insert(tag.to_owned(), hint);
+        pending_write_locked(
+            data_dir,
+            &store.entries,
+            &store.last_errors,
+            &store.origins,
+            &store.conflict_hints,
         )?;
         emit_pending_event();
     }
@@ -1205,6 +2067,9 @@ fn replay_cancel_log_line(source: &'static str, generation: u64) -> String {
 /// retired account can never replay a staged transaction under a later login.
 pub(crate) fn clear_pending_store(data_dir: &Path) -> Result<(), CommandError> {
     cancel_replay("pending_store_clear");
+    // Lock order is marker table -> pending store: release the marker lock
+    // before taking the pending store lock.
+    clear_all_suppression_markers();
     let _guard = pending_lock();
     {
         let mut epochs = PENDING_WIPE_EPOCHS
@@ -1485,6 +2350,7 @@ pub(crate) fn record_submission_outcome<T>(
                     &store.entries,
                     &store.last_errors,
                     &store.origins,
+                    &store.conflict_hints,
                 ) {
                     log_record("err");
                     return Err(error);
@@ -1539,6 +2405,7 @@ pub(crate) fn record_submission_outcome<T>(
                 &store.entries,
                 &store.last_errors,
                 &store.origins,
+                &store.conflict_hints,
             ) {
                 log_record("err");
                 return Err(error);
@@ -1550,46 +2417,81 @@ pub(crate) fn record_submission_outcome<T>(
             store.entries.retain(|entry| !owner_matches(entry));
             let removed = store.entries.len() != before;
             let cleared_origin = store.origins.remove(&origin_key).is_some();
-            let code = match error.code {
-                ErrorCode::InvalidInput => PendingMembershipLastError::InvalidInput,
-                ErrorCode::MembershipConflict => PendingMembershipLastError::MembershipConflict,
+            let update = match error.code {
+                ErrorCode::MembershipConflict => {
+                    // Every origin (auto replay, JS submit, PLUS switch) writes
+                    // only the minimal per-account hint and never lastErrors.
+                    let kind = context
+                        .as_ref()
+                        .map(|context| ConflictHintKind::from(context.kind))
+                        .unwrap_or(ConflictHintKind::Unknown);
+                    let hint = PendingMembershipConflictHint {
+                        kind,
+                        at: attempt.now_ms,
+                    };
+                    let hint_changed = store.conflict_hints.get(&account_tag).copied() != Some(hint);
+                    if hint_changed {
+                        store.conflict_hints.insert(account_tag.clone(), hint);
+                    }
+                    if removed || cleared_origin || hint_changed {
+                        if let Err(error) = pending_write_locked(
+                            data_dir,
+                            &store.entries,
+                            &store.last_errors,
+                            &store.origins,
+                            &store.conflict_hints,
+                        ) {
+                            log_record("err");
+                            return Err(error);
+                        }
+                        PendingStoreUpdate::Cleared
+                    } else {
+                        PendingStoreUpdate::Unchanged
+                    }
+                }
+                ErrorCode::InvalidInput => {
+                    if origin == PendingSubmissionOrigin::Auto {
+                        // Background auto-drain failures must never become a
+                        // user-visible retained error; still clear the pending entry.
+                        if removed || cleared_origin {
+                            if let Err(error) = pending_write_locked(
+                                data_dir,
+                                &store.entries,
+                                &store.last_errors,
+                                &store.origins,
+                                &store.conflict_hints,
+                            ) {
+                                log_record("err");
+                                return Err(error);
+                            }
+                            PendingStoreUpdate::Cleared
+                        } else {
+                            PendingStoreUpdate::Unchanged
+                        }
+                    } else {
+                        let previous = store
+                            .last_errors
+                            .insert(account_tag.clone(), PendingMembershipLastError::InvalidInput);
+                        if removed || previous != Some(PendingMembershipLastError::InvalidInput) || cleared_origin {
+                            if let Err(error) = pending_write_locked(
+                                data_dir,
+                                &store.entries,
+                                &store.last_errors,
+                                &store.origins,
+                                &store.conflict_hints,
+                            ) {
+                                log_record("err");
+                                return Err(error);
+                            }
+                            PendingStoreUpdate::Cleared
+                        } else {
+                            PendingStoreUpdate::Unchanged
+                        }
+                    }
+                }
                 _ => {
                     log_record("err");
                     return Err(internal());
-                }
-            };
-            let update = if origin == PendingSubmissionOrigin::Auto {
-                // Background auto-drain failures must never become a
-                // user-visible retained error; still clear the pending entry.
-                if removed || cleared_origin {
-                    if let Err(error) = pending_write_locked(
-                        data_dir,
-                        &store.entries,
-                        &store.last_errors,
-                        &store.origins,
-                    ) {
-                        log_record("err");
-                        return Err(error);
-                    }
-                    PendingStoreUpdate::Cleared
-                } else {
-                    PendingStoreUpdate::Unchanged
-                }
-            } else {
-                let previous = store.last_errors.insert(account_tag.clone(), code);
-                if removed || previous != Some(code) || cleared_origin {
-                    if let Err(error) = pending_write_locked(
-                        data_dir,
-                        &store.entries,
-                        &store.last_errors,
-                        &store.origins,
-                    ) {
-                        log_record("err");
-                        return Err(error);
-                    }
-                    PendingStoreUpdate::Cleared
-                } else {
-                    PendingStoreUpdate::Unchanged
                 }
             };
             update
@@ -1756,9 +2658,19 @@ pub(crate) fn on_background() {
 /// handle is attached. Best effort: the WebView also drains on foreground,
 /// mount and failed-drain retries.
 pub(crate) fn emit_pending_event() {
+    #[cfg(test)]
+    PENDING_EVENT_COUNT.fetch_add(1, Ordering::SeqCst);
     if let Some(app) = PURCHASES_APP.get() {
         let _ = app.emit(PENDING_TRANSACTIONS_EVENT, ());
     }
+}
+
+#[cfg(test)]
+static PENDING_EVENT_COUNT: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn pending_event_count_for_tests() -> u64 {
+    PENDING_EVENT_COUNT.load(Ordering::SeqCst)
 }
 
 #[cfg(target_os = "ios")]
@@ -2132,6 +3044,12 @@ async fn run_pending_replay_loop(
             // context before any await; never consult store/marker state after
             // a concurrent direct submission may have cleared the entry.
             let replay_context = replay_context_for_origin(&entry, origin);
+            if replay_submission_suppressed(entry.account_tag.as_deref(), &request) {
+                crate::log::log_line(
+                    "keel-ios: iap stage=rust_replay_submit skipped=suppressed",
+                );
+                continue;
+            }
             let outcome = match submit_appstore_paced(
                 state,
                 request.clone(),
@@ -2142,6 +3060,7 @@ async fn run_pending_replay_loop(
             {
                 PacedSubmitOutcome::Done(outcome) => outcome,
                 PacedSubmitOutcome::Superseded => return seen_seq,
+                PacedSubmitOutcome::Suppressed => continue,
             };
             // A superseded loop must not record a stale outcome (or finish the
             // transaction) after a newer replay generation took over.
@@ -2234,6 +3153,9 @@ pub(crate) enum PacedSubmitOutcome {
     /// waiting on the pacer; no HTTP request was sent and the caller must not
     /// record/finish it.
     Superseded,
+    /// A submit_owned suppression marker covers this request; the call is
+    /// skipped before any HTTP or pending-store side effect.
+    Suppressed,
 }
 
 fn submission_dedupe_key(
@@ -2322,6 +3244,10 @@ pub(crate) async fn submit_appstore_paced(
     account_tag: Option<&str>,
     expected_generation: u64,
 ) -> PacedSubmitOutcome {
+    if submission_suppressed_for(account_tag, &request) {
+        crate::log::log_line("keel-ios: iap stage=rust_paced dedupe_hit=false wait_ms=0 suppressed=1");
+        return PacedSubmitOutcome::Suppressed;
+    }
     let requested_at = Instant::now();
     let dedupe_key = submission_dedupe_key(account_tag, &request);
     let flight = SUBMISSION_FLIGHT
@@ -2379,6 +3305,13 @@ pub(crate) async fn submit_appstore_paced(
         ));
         drop(flight);
         return PacedSubmitOutcome::Superseded;
+    }
+    if submission_suppressed_for(account_tag, &request) {
+        crate::log::log_line(&format!(
+            "keel-ios: iap stage=rust_paced dedupe_hit=false wait_ms={waited_ms} suppressed=1"
+        ));
+        drop(flight);
+        return PacedSubmitOutcome::Suppressed;
     }
     crate::log::log_line(&format!(
         "keel-ios: iap stage=rust_paced dedupe_hit=false wait_ms={waited_ms} generation_ok=true"
@@ -2451,6 +3384,9 @@ fn map_bridge_error_code(code: &str) -> ErrorCode {
         "invalid_token" | "invalid_product" | "invalid_transaction" => ErrorCode::InvalidInput,
         "product_not_found" => ErrorCode::NotFound,
         "verification_failed" => ErrorCode::Forbidden,
+        "products_failed" | "audit_failed" | "audit_cancelled" => {
+            ErrorCode::AppstoreUnavailable
+        }
         "no_active_scene" | "manage_failed" => ErrorCode::AppstoreUnavailable,
         _ => ErrorCode::Internal,
     }
@@ -2744,6 +3680,340 @@ fn parse_pending(
     Ok(items)
 }
 
+#[cfg(any(target_os = "ios", test))]
+fn parse_optional_audit_millis(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<u64>, CommandError> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(number)) => number
+            .as_u64()
+            .map(Some)
+            .ok_or_else(internal),
+        Some(_) => Err(internal()),
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn parse_subscription_audit_state(raw: &str) -> Option<SubscriptionAuditState> {
+    match raw {
+        "active" => Some(SubscriptionAuditState::Active),
+        "grace" => Some(SubscriptionAuditState::Grace),
+        "billing_retry" => Some(SubscriptionAuditState::BillingRetry),
+        "expired" => Some(SubscriptionAuditState::Expired),
+        "revoked" => Some(SubscriptionAuditState::Revoked),
+        "unknown" => Some(SubscriptionAuditState::Unknown),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn parse_subscription_audit(
+    data: &serde_json::Value,
+) -> Result<SubscriptionAuditResult, CommandError> {
+    let chains = data
+        .get("chains")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(internal)?;
+    if chains.len() > 4 {
+        return Err(internal());
+    }
+    let mut seen = HashSet::new();
+    let mut parsed = Vec::with_capacity(chains.len());
+    for item in chains {
+        let object = item.as_object().ok_or_else(internal)?;
+        let original_transaction_id = object
+            .get("originalTransactionId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty() && value.chars().count() <= MAX_TRANSACTION_ID_CHARS
+            })
+            .ok_or_else(internal)?;
+        if !seen.insert(original_transaction_id.to_owned()) {
+            return Err(internal());
+        }
+        let product_id = object
+            .get("productId")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(internal)?;
+        let product_id = validate_product_id_allowed(product_id).map_err(|_| internal())?;
+        let state = object
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_subscription_audit_state)
+            .ok_or_else(internal)?;
+        parsed.push(SubscriptionAuditChain {
+            original_transaction_id: original_transaction_id.to_owned(),
+            product_id,
+            state,
+            expires_at_ms: parse_optional_audit_millis(object, "expiresAtMs")?,
+            revoked_at_ms: parse_optional_audit_millis(object, "revokedAtMs")?,
+        });
+    }
+    Ok(SubscriptionAuditResult { chains: parsed })
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn parse_unfinished_snapshot(
+    data: &serde_json::Value,
+) -> Result<Vec<String>, CommandError> {
+    let array = data.as_array().ok_or_else(internal)?;
+    if array.len() > MAX_UNFINISHED_SNAPSHOT_IDS {
+        return Err(internal());
+    }
+    let mut seen = HashSet::new();
+    let mut ids = Vec::with_capacity(array.len());
+    for item in array {
+        let id = item
+            .as_str()
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty() && value.chars().count() <= MAX_TRANSACTION_ID_CHARS
+            })
+            .ok_or_else(internal)?;
+        if !seen.insert(id.to_owned()) {
+            return Err(internal());
+        }
+        ids.push(id.to_owned());
+    }
+    Ok(ids)
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn parse_discard_queued(data: &serde_json::Value) -> Result<u64, CommandError> {
+    data.get("discarded")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(internal)
+}
+
+type BridgeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+trait SubmitOwnedBridge {
+    fn submit<'a>(
+        &'a self,
+        request: AppStoreVerifyRequest,
+    ) -> BridgeFuture<'a, Result<MembershipStatus, CommandError>>;
+    fn snapshot<'a>(
+        &'a self,
+        original_transaction_id: String,
+    ) -> BridgeFuture<'a, Result<Vec<String>, CommandError>>;
+    fn finish<'a>(
+        &'a self,
+        identifier: String,
+        kind: FinishTargetKind,
+    ) -> BridgeFuture<'a, Result<(), CommandError>>;
+    fn discard<'a>(
+        &'a self,
+        identifiers: String,
+        kind: FinishTargetKind,
+    ) -> BridgeFuture<'a, Result<u64, CommandError>>;
+    /// Current account tag at 409 hint-write time, used to reject stale
+    /// in-flight writes after logout/switch.
+    fn current_account_tag(&self) -> Option<String>;
+}
+
+struct ProductionSubmitOwnedBridge<'a> {
+    state: &'a crate::core::CoreState,
+}
+
+impl SubmitOwnedBridge for ProductionSubmitOwnedBridge<'_> {
+    fn submit<'a>(
+        &'a self,
+        request: AppStoreVerifyRequest,
+    ) -> BridgeFuture<'a, Result<MembershipStatus, CommandError>> {
+        Box::pin(async move { self.state.membership_submit_appstore(request).await })
+    }
+
+    fn snapshot<'a>(
+        &'a self,
+        original_transaction_id: String,
+    ) -> BridgeFuture<'a, Result<Vec<String>, CommandError>> {
+        Box::pin(async move { imp::unfinished_snapshot(&original_transaction_id).await })
+    }
+
+    fn finish<'a>(
+        &'a self,
+        identifier: String,
+        kind: FinishTargetKind,
+    ) -> BridgeFuture<'a, Result<(), CommandError>> {
+        Box::pin(async move { finish_transaction_id(&identifier, kind).await })
+    }
+
+    fn discard<'a>(
+        &'a self,
+        identifiers: String,
+        kind: FinishTargetKind,
+    ) -> BridgeFuture<'a, Result<u64, CommandError>> {
+        Box::pin(async move { imp::discard_queued(&identifiers, kind).await })
+    }
+
+    fn current_account_tag(&self) -> Option<String> {
+        self.state.current_account_tag_sync()
+    }
+}
+
+enum SubmitOwnedSnapshot {
+    Ids(Vec<String>),
+    Failed,
+}
+
+async fn finish_and_discard_submit_owned<B: SubmitOwnedBridge>(
+    bridge: &B,
+    account_tag: &str,
+    marker_id: u64,
+    original_transaction_id: &str,
+    snapshot: &SubmitOwnedSnapshot,
+) {
+    match snapshot {
+        SubmitOwnedSnapshot::Ids(ids) => {
+            if ids.is_empty() {
+                mark_submission_marker_tombstone(account_tag, marker_id);
+                return;
+            }
+            let mut ids = ids.clone();
+            ids.sort();
+            let mut all_finished = true;
+            for id in &ids {
+                if bridge
+                    .finish(id.clone(), FinishTargetKind::Transaction)
+                    .await
+                    .is_err()
+                {
+                    all_finished = false;
+                    mark_submission_marker_finish_failed(account_tag, marker_id);
+                    crate::core::log_warn("membership submit owned finish failed");
+                }
+            }
+            if !all_finished {
+                return;
+            }
+            if bridge
+                .discard(ids.join(","), FinishTargetKind::Transaction)
+                .await
+                .is_err()
+            {
+                crate::core::log_warn("membership submit owned queued discard failed");
+            }
+            mark_submission_marker_tombstone(account_tag, marker_id);
+        }
+        SubmitOwnedSnapshot::Failed => {
+            if bridge
+                .finish(
+                    original_transaction_id.to_owned(),
+                    FinishTargetKind::OriginalTransaction,
+                )
+                .await
+                .is_err()
+            {
+                mark_submission_marker_finish_failed(account_tag, marker_id);
+                crate::core::log_warn("membership submit owned fallback finish failed");
+                return;
+            }
+            if bridge
+                .discard(
+                    original_transaction_id.to_owned(),
+                    FinishTargetKind::OriginalTransaction,
+                )
+                .await
+                .is_err()
+            {
+                crate::core::log_warn("membership submit owned queued discard failed");
+            }
+            mark_submission_marker_tombstone(account_tag, marker_id);
+        }
+    }
+}
+
+async fn run_submit_owned<B: SubmitOwnedBridge>(
+    bridge: &B,
+    data_dir: &Path,
+    account_tag: &str,
+    original_transaction_id: String,
+) -> Result<MembershipStatus, CommandError> {
+    let tag = normalize_account_tag(account_tag).ok_or_else(invalid_input)?;
+    let request = normalize_submission(&AppStoreVerifyRequest {
+        transaction_id: None,
+        original_transaction_id: Some(original_transaction_id),
+    })?;
+    let original_id = request
+        .original_transaction_id
+        .clone()
+        .ok_or_else(invalid_input)?;
+    let wipe_epoch = pending_wipe_epoch(data_dir);
+    let Some(marker_id) = register_submission_marker(data_dir, &tag, &original_id) else {
+        return Err(invalid_input());
+    };
+    let snapshot = match bridge.snapshot(original_id.clone()).await {
+        Ok(ids) => {
+            update_submission_marker_snapshot(data_dir, &tag, marker_id, Ok(ids.clone()));
+            SubmitOwnedSnapshot::Ids(ids)
+        }
+        Err(_) => {
+            crate::core::log_warn(
+                "membership submit owned unfinished snapshot failed; using fallback",
+            );
+            update_submission_marker_snapshot(data_dir, &tag, marker_id, Err(()));
+            SubmitOwnedSnapshot::Failed
+        }
+    };
+    let outcome = bridge.submit(request).await;
+    if let Err(error) = &outcome {
+        if error.code == ErrorCode::MembershipConflict {
+            let current_tag = bridge.current_account_tag();
+            if record_conflict_hint_guarded(
+                data_dir,
+                Some(&tag),
+                ConflictHintKind::Purchase,
+                wipe_epoch,
+                current_tag.as_deref(),
+            )
+            .is_err()
+            {
+                crate::core::log_warn("membership conflict hint write skipped or failed");
+            }
+        }
+    }
+    let finish_allowed = match &outcome {
+        Ok(_) => true,
+        Err(error) => matches!(
+            error.code,
+            ErrorCode::MembershipConflict | ErrorCode::InvalidInput
+        ),
+    };
+    if finish_allowed {
+        finish_and_discard_submit_owned(
+            bridge,
+            &tag,
+            marker_id,
+            &original_id,
+            &snapshot,
+        )
+        .await;
+    }
+    outcome
+}
+
+/// Submit an already-owned original transaction chain directly through the
+/// kernel membership endpoint. The marker is registered synchronously before
+/// any await/HTTP call; only server success, permanent MEMBERSHIP_CONFLICT or
+/// permanent INVALID_INPUT finishes the snapshot transactions.
+pub(crate) async fn submit_owned(
+    state: &crate::core::CoreState,
+    data_dir: &Path,
+    account_tag: &str,
+    original_transaction_id: String,
+) -> Result<MembershipStatus, CommandError> {
+    let bridge = ProductionSubmitOwnedBridge { state };
+    let result =
+        run_submit_owned(&bridge, data_dir, account_tag, original_transaction_id).await;
+    // Resuming unrelated pending entries after the unconditional cancel_replay
+    // at marker registration: submitOwned's own chain remains suppressed.
+    request_replay(state.clone());
+    result
+}
+
 /// Query the store for the configured membership products. `None` uses the
 /// build-time default ids; an explicit list must only name those configured
 /// plans (validated and deduplicated).
@@ -2772,11 +4042,23 @@ pub async fn restore() -> Result<PurchaseRestoreResult, CommandError> {
     imp::restore().await
 }
 
+/// Local read-only StoreKit subscription audit. `sync` is true only for an
+/// explicit user recheck; results contain no transaction ids in logs/Debug.
+pub(crate) async fn subscription_audit(
+    product_ids: Vec<String>,
+    sync: bool,
+) -> Result<SubscriptionAuditResult, CommandError> {
+    let product_ids = validate_audit_product_ids(product_ids)?;
+    imp::subscription_audit(&product_ids, sync).await
+}
+
 /// Drain verified transactions delivered by `Transaction.updates` (or
 /// unfinished at launch). They are not finished here; each is finished after
-/// its server submission outcome is recorded.
+/// its server submission outcome is recorded. Results are filtered through the
+/// in-memory submission suppression markers.
 pub async fn pending_transactions() -> Result<Vec<PendingPurchaseTransaction>, CommandError> {
-    imp::pending_transactions().await
+    let raw = imp::pending_transactions().await?;
+    Ok(filter_pending_transactions(raw))
 }
 
 async fn finish_transaction_id(
@@ -2836,6 +4118,23 @@ mod imp {
         fn keel_storekit_pending(callback: RawCallback, context: *mut c_void);
         fn keel_storekit_finish(
             identifier: *const c_char,
+            target_kind: c_int,
+            callback: RawCallback,
+            context: *mut c_void,
+        );
+        fn keel_storekit_subscription_audit(
+            product_ids: *const c_char,
+            sync: c_int,
+            callback: RawCallback,
+            context: *mut c_void,
+        );
+        fn keel_storekit_unfinished_snapshot(
+            original_transaction_id: *const c_char,
+            callback: RawCallback,
+            context: *mut c_void,
+        );
+        fn keel_storekit_discard_queued(
+            identifiers: *const c_char,
             target_kind: c_int,
             callback: RawCallback,
             context: *mut c_void,
@@ -2999,6 +4298,73 @@ mod imp {
         .await?;
         parse_finish(&data)
     }
+
+    pub(super) async fn subscription_audit(
+        product_ids: &[String],
+        sync: bool,
+    ) -> Result<SubscriptionAuditResult, CommandError> {
+        let joined = c_string(&product_ids.join(","))?;
+        let sync_raw: c_int = i32::from(sync);
+        let timeout = if sync {
+            BRIDGE_INTERACTIVE_TIMEOUT
+        } else {
+            BRIDGE_CALL_TIMEOUT
+        };
+        let data = bridge_call_with_timeout(
+            move |callback, context| {
+                // SAFETY: `joined` stays alive until the extern call returns and
+                // Swift copies the C string synchronously.
+                unsafe {
+                    keel_storekit_subscription_audit(
+                        joined.as_ptr(),
+                        sync_raw,
+                        callback,
+                        context,
+                    )
+                };
+            },
+            timeout,
+        )
+        .await?;
+        parse_subscription_audit(&data)
+    }
+
+    pub(super) async fn unfinished_snapshot(
+        original_transaction_id: &str,
+    ) -> Result<Vec<String>, CommandError> {
+        let original = c_string(original_transaction_id)?;
+        let data = bridge_call(move |callback, context| {
+            // SAFETY: the C string stays alive until the extern call returns
+            // and Swift copies it synchronously.
+            unsafe {
+                keel_storekit_unfinished_snapshot(original.as_ptr(), callback, context)
+            };
+        })
+        .await?;
+        parse_unfinished_snapshot(&data)
+    }
+
+    pub(super) async fn discard_queued(
+        identifiers: &str,
+        kind: FinishTargetKind,
+    ) -> Result<u64, CommandError> {
+        let joined = c_string(identifiers)?;
+        let target_kind = kind.bridge_code();
+        let data = bridge_call(move |callback, context| {
+            // SAFETY: the C string stays alive until the extern call returns
+            // and Swift copies it synchronously.
+            unsafe {
+                keel_storekit_discard_queued(
+                    joined.as_ptr(),
+                    target_kind,
+                    callback,
+                    context,
+                )
+            };
+        })
+        .await?;
+        parse_discard_queued(&data)
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -3035,6 +4401,26 @@ mod imp {
         _identifier: &str,
         _kind: FinishTargetKind,
     ) -> Result<(), CommandError> {
+        Err(internal())
+    }
+
+    pub(super) async fn subscription_audit(
+        _product_ids: &[String],
+        _sync: bool,
+    ) -> Result<SubscriptionAuditResult, CommandError> {
+        Err(internal())
+    }
+
+    pub(super) async fn unfinished_snapshot(
+        _original_transaction_id: &str,
+    ) -> Result<Vec<String>, CommandError> {
+        Err(internal())
+    }
+
+    pub(super) async fn discard_queued(
+        _identifiers: &str,
+        _kind: FinishTargetKind,
+    ) -> Result<u64, CommandError> {
         Err(internal())
     }
 }
@@ -3734,23 +5120,38 @@ mod tests {
             let tag = test_tag('a');
             let tx = request(Some("tx-auto-409"), None);
             let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
+            let now = SystemClock::new().now_ms();
 
-            // Auto failure with no staged entry: nothing to clear, no error.
-            assert_eq!(
-                record_permanent_with_context(
-                    &dir,
-                    &tx,
-                    Some(&tag),
-                    Some(&auto_ctx),
-                    1_000,
-                    code
-                )
-                .unwrap(),
-                PendingStoreUpdate::Unchanged
-            );
+            // Auto failure with no staged entry: INVALID_INPUT stays a no-op;
+            // MEMBERSHIP_CONFLICT writes only the per-account conflict hint.
+            let first = record_permanent_with_context(
+                &dir,
+                &tx,
+                Some(&tag),
+                Some(&auto_ctx),
+                now,
+                code,
+            )
+            .unwrap();
+            if code == ErrorCode::MembershipConflict {
+                assert_eq!(first, PendingStoreUpdate::Cleared);
+            } else {
+                assert_eq!(first, PendingStoreUpdate::Unchanged);
+            }
             let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
             assert!(!summary.pending);
             assert_eq!(summary.last_error, None);
+            if code == ErrorCode::MembershipConflict {
+                assert_eq!(
+                    summary.conflict_hint,
+                    Some(PendingMembershipConflictHint {
+                        kind: ConflictHintKind::Restore,
+                        at: now,
+                    })
+                );
+            } else {
+                assert_eq!(summary.conflict_hint, None);
+            }
 
             // Auto retryable staging followed by a permanent failure clears
             // the entry and still finishes the transaction, with no retained
@@ -3760,30 +5161,45 @@ mod tests {
                 &tx,
                 Some(&tag),
                 Some(&auto_ctx),
-                2_000,
+                now + 1,
                 CommandError::new(ErrorCode::Network),
             )
             .unwrap());
-            assert_eq!(pending_list_at(&dir, 2_000).unwrap().len(), 1);
+            assert_eq!(pending_list_at(&dir, now + 1).unwrap().len(), 1);
             let record = record_permanent_with_context(
                 &dir,
                 &tx,
                 Some(&tag),
                 Some(&auto_ctx),
-                3_000,
+                now + 2,
                 code,
             )
             .unwrap();
             assert_eq!(record, PendingStoreUpdate::Cleared);
-            assert!(pending_list_at(&dir, 3_000).unwrap().is_empty());
+            assert!(pending_list_at(&dir, now + 2).unwrap().is_empty());
             let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
             assert!(!summary.pending);
             assert_eq!(summary.count, 0);
             assert_eq!(summary.last_error, None);
+            if code == ErrorCode::MembershipConflict {
+                assert_eq!(
+                    summary.conflict_hint,
+                    Some(PendingMembershipConflictHint {
+                        kind: ConflictHintKind::Restore,
+                        at: now + 2,
+                    })
+                );
+            }
             let raw = std::fs::read_to_string(pending_path(&dir)).unwrap();
             assert!(!raw.contains("lastErrors"));
             assert!(!raw.contains("MEMBERSHIP_CONFLICT"));
             assert!(!raw.contains("INVALID_INPUT"));
+            assert!(!raw.contains("tx-auto-409"));
+            if code == ErrorCode::MembershipConflict {
+                assert!(raw.contains("conflictHints"));
+            } else {
+                assert!(!raw.contains("conflictHints"));
+            }
             let outcome: Result<(), CommandError> = Err(CommandError::new(code));
             assert!(should_finish_submission(&outcome, &Ok(record)));
             let _ = std::fs::remove_dir_all(&dir);
@@ -3796,14 +5212,16 @@ mod tests {
         let tag_a = test_tag('a');
         let tag_b = test_tag('b');
         let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
+        let now = SystemClock::new().now_ms();
 
-        // Another account's manual lastError is untouched by A's auto 409.
+        // B's manual 409 writes only B's hint (never lastErrors); A's auto
+        // 409 writes A's hint without touching B's bucket.
         assert_eq!(
             record_permanent(
                 &dir,
                 &request(Some("tx-b"), None),
                 Some(&tag_b),
-                1_000,
+                now,
                 ErrorCode::MembershipConflict,
             )
             .unwrap(),
@@ -3815,51 +5233,82 @@ mod tests {
                 &request(Some("tx-a"), None),
                 Some(&tag_a),
                 Some(&auto_ctx),
-                1_500,
+                now + 1,
                 ErrorCode::MembershipConflict,
             )
             .unwrap(),
-            PendingStoreUpdate::Unchanged
+            PendingStoreUpdate::Cleared
         );
+        let summary_b = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
+        assert_eq!(summary_b.last_error, None);
         assert_eq!(
-            pending_membership_summary(&dir, Some(&tag_b))
-                .unwrap()
-                .last_error,
-            Some(PendingMembershipLastError::MembershipConflict)
+            summary_b.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Unknown,
+                at: now,
+            })
         );
+        let summary_a = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert_eq!(summary_a.last_error, None);
         assert_eq!(
-            pending_membership_summary(&dir, Some(&tag_a))
-                .unwrap()
-                .last_error,
-            None
+            summary_a.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Restore,
+                at: now + 1,
+            })
         );
 
-        // A legacy residual error cleared at auto submission start stays gone
-        // after the auto failure (the command clears before submitting).
-        clear_last_error(&dir, Some(&tag_b)).unwrap();
+        // A legacy residual INVALID_INPUT lastError is cleared by
+        // clear_last_error without touching B's conflict hint.
+        assert_eq!(
+            record_permanent(
+                &dir,
+                &request(Some("tx-b-invalid"), None),
+                Some(&tag_b),
+                now + 2,
+                ErrorCode::InvalidInput,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
         assert_eq!(
             pending_membership_summary(&dir, Some(&tag_b))
                 .unwrap()
                 .last_error,
-            None
+            Some(PendingMembershipLastError::InvalidInput)
         );
+        clear_last_error(&dir, Some(&tag_b)).unwrap();
+        let summary_b = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
+        assert_eq!(summary_b.last_error, None);
+        assert_eq!(
+            summary_b.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Unknown,
+                at: now,
+            })
+        );
+
+        // An auto failure with no new conflict state never writes lastErrors.
         assert_eq!(
             record_permanent_with_context(
                 &dir,
                 &request(Some("tx-b"), None),
                 Some(&tag_b),
                 Some(&auto_ctx),
-                2_000,
+                now + 3,
                 ErrorCode::MembershipConflict,
             )
             .unwrap(),
-            PendingStoreUpdate::Unchanged
+            PendingStoreUpdate::Cleared
         );
+        let summary_b = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
+        assert_eq!(summary_b.last_error, None);
         assert_eq!(
-            pending_membership_summary(&dir, Some(&tag_b))
-                .unwrap()
-                .last_error,
-            None
+            summary_b.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Restore,
+                at: now + 3,
+            })
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3874,12 +5323,13 @@ mod tests {
             let tag = test_tag('a');
             let tx = request(Some("tx-manual-409"), None);
             let ctx = pending_context(origin);
+            let now = SystemClock::new().now_ms();
             assert!(record_retryable(
                 &dir,
                 &tx,
                 Some(&tag),
                 Some(&ctx),
-                1_000,
+                now,
                 CommandError::new(ErrorCode::Network),
             )
             .unwrap());
@@ -3889,18 +5339,46 @@ mod tests {
                     &tx,
                     Some(&tag),
                     Some(&ctx),
-                    2_000,
+                    now + 1,
                     ErrorCode::MembershipConflict,
                 )
                 .unwrap(),
                 PendingStoreUpdate::Cleared
             );
-            assert!(pending_list_at(&dir, 2_000).unwrap().is_empty());
+            assert!(pending_list_at(&dir, now + 1).unwrap().is_empty());
             let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
             assert!(!summary.pending);
+            assert_eq!(summary.last_error, None);
+            assert_eq!(
+                summary.conflict_hint,
+                Some(PendingMembershipConflictHint {
+                    kind: ConflictHintKind::Restore,
+                    at: now + 1,
+                })
+            );
+            let raw: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap())
+                    .unwrap();
+            assert!(raw.get("lastErrors").is_none());
+            assert!(raw.get("conflictHints").is_some());
+
+            // INVALID_INPUT still retains the existing lastError behavior.
+            assert_eq!(
+                record_permanent_with_context(
+                    &dir,
+                    &tx,
+                    Some(&tag),
+                    Some(&ctx),
+                    now + 2,
+                    ErrorCode::InvalidInput,
+                )
+                .unwrap(),
+                PendingStoreUpdate::Cleared
+            );
+            let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
             assert_eq!(
                 summary.last_error,
-                Some(PendingMembershipLastError::MembershipConflict)
+                Some(PendingMembershipLastError::InvalidInput)
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -4011,31 +5489,36 @@ mod tests {
         assert_eq!(replay_ctx.origin, Some(PendingSubmissionOrigin::Auto));
         assert!(replay_context_for_origin(&manual_item.entry, manual_item.origin).is_none());
 
-        // Replaying the auto entry into a permanent failure writes no
-        // lastError and removes its persisted origin.
+        // Replaying the auto entry into a permanent 409 writes only the
+        // conflict hint (no lastError) and removes its persisted origin.
+        let now = SystemClock::new().now_ms();
         assert_eq!(
             record_permanent_with_context(
                 &dir,
                 &auto_tx,
                 Some(&tag),
                 Some(&replay_ctx),
-                2_000,
+                now,
                 ErrorCode::MembershipConflict,
             )
             .unwrap(),
             PendingStoreUpdate::Cleared
         );
+        let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert_eq!(summary.last_error, None);
         assert_eq!(
-            pending_membership_summary(&dir, Some(&tag))
-                .unwrap()
-                .last_error,
-            None
+            summary.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Restore,
+                at: now,
+            })
         );
         let raw = std::fs::read_to_string(pending_path(&dir)).unwrap();
         assert!(!raw.contains(&submission_origin_key(&tag, &auto_tx).unwrap()));
         assert!(raw.contains(&submission_origin_key(&tag, &manual_tx).unwrap()));
 
-        // A manual replay still retains the error, and its origin is removed.
+        // A manual replay overwrites only the hint (kind unknown) and its
+        // origin is removed; lastErrors stays absent.
         let manual_replay =
             replay_context_for_origin(&manual_item.entry, manual_item.origin);
         assert!(manual_replay.is_none());
@@ -4045,17 +5528,20 @@ mod tests {
                 &manual_tx,
                 Some(&tag),
                 manual_replay.as_ref(),
-                3_000,
+                now + 1,
                 ErrorCode::MembershipConflict,
             )
             .unwrap(),
             PendingStoreUpdate::Cleared
         );
+        let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert_eq!(summary.last_error, None);
         assert_eq!(
-            pending_membership_summary(&dir, Some(&tag))
-                .unwrap()
-                .last_error,
-            Some(PendingMembershipLastError::MembershipConflict)
+            summary.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Unknown,
+                at: now + 1,
+            })
         );
         let raw: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
@@ -4091,6 +5577,7 @@ mod tests {
                     entries: vec![entry],
                     last_errors: HashMap::new(),
                     origins,
+                    conflict_hints: HashMap::new(),
                 })
                 .unwrap(),
             );
@@ -4144,28 +5631,35 @@ mod tests {
         let replay_ctx = replay_context_for_origin(&items[0].entry, items[0].origin);
         assert!(replay_ctx.is_none());
 
+        let now = SystemClock::new().now_ms();
         assert_eq!(
             record_permanent_with_context(
                 &dir,
                 &tx,
                 Some(&tag),
                 replay_ctx.as_ref(),
-                2_000,
+                now,
                 ErrorCode::MembershipConflict,
             )
             .unwrap(),
             PendingStoreUpdate::Cleared
         );
-        assert!(pending_list_at(&dir, 2_000).unwrap().is_empty());
+        assert!(pending_list_at(&dir, now).unwrap().is_empty());
         let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert_eq!(summary.last_error, None);
         assert_eq!(
-            summary.last_error,
-            Some(PendingMembershipLastError::MembershipConflict)
+            summary.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Unknown,
+                at: now,
+            })
         );
         let raw: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
-        assert_eq!(raw["lastErrors"][&tag], "MEMBERSHIP_CONFLICT");
+        assert!(raw.get("lastErrors").is_none());
+        assert_eq!(raw["conflictHints"][&tag]["kind"], "unknown");
         assert!(raw.get("origins").is_none());
+        assert!(!raw.to_string().contains("tx-old"));
 
         // Unknown top-level keys are ignored by both old and new parsers.
         let unknown = format!(
@@ -4201,42 +5695,48 @@ mod tests {
         assert_eq!(replay_ctx.origin, Some(PendingSubmissionOrigin::Auto));
 
         // Direct auto submission records the same 409 first and clears the
-        // entry/origin; the replay then gets the cached 409 and records it.
+        // entry/origin while writing the hint; the replay then gets the
+        // cached 409 and refreshes the same hint bucket (no lastError).
+        let now = SystemClock::new().now_ms();
         assert_eq!(
             record_permanent_with_context(
                 &dir,
                 &tx,
                 Some(&tag),
                 Some(&auto_ctx),
-                2_000,
+                now,
                 ErrorCode::MembershipConflict,
             )
             .unwrap(),
             PendingStoreUpdate::Cleared
         );
-        assert!(pending_list_at(&dir, 2_000).unwrap().is_empty());
+        assert!(pending_list_at(&dir, now).unwrap().is_empty());
         assert_eq!(
             record_permanent_with_context(
                 &dir,
                 &tx,
                 Some(&tag),
                 Some(&replay_ctx),
-                2_001,
+                now,
                 ErrorCode::MembershipConflict,
             )
             .unwrap(),
             PendingStoreUpdate::Unchanged
         );
+        let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert_eq!(summary.last_error, None);
         assert_eq!(
-            pending_membership_summary(&dir, Some(&tag))
-                .unwrap()
-                .last_error,
-            None
+            summary.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Restore,
+                at: now,
+            })
         );
         let raw: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
         assert!(raw.get("lastErrors").is_none());
         assert!(raw.get("origins").is_none());
+        assert!(raw.get("conflictHints").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4346,6 +5846,7 @@ mod tests {
                 entries: vec![entry],
                 last_errors: HashMap::new(),
                 origins,
+                conflict_hints: HashMap::new(),
             })
             .unwrap(),
         );
@@ -4855,6 +6356,7 @@ mod tests {
                 entries: vec![entry_a1.clone(), entry_a2.clone(), entry_b.clone()],
                 last_errors: HashMap::new(),
                 origins: HashMap::new(),
+                conflict_hints: HashMap::new(),
             })
             .unwrap(),
         );
@@ -4931,6 +6433,7 @@ mod tests {
                     entries,
                     last_errors: HashMap::new(),
                     origins: HashMap::new(),
+                    conflict_hints: HashMap::new(),
                 })
                 .unwrap(),
             );
@@ -5140,14 +6643,15 @@ mod tests {
         assert!(!raw.contains("address"));
         assert!(!raw.contains("token"));
 
-        // Another account's 409 clears its own pending entry and retains only
-        // its own code; an unknown account gets no lastError field at all.
+        // Another account's 409 clears its own pending entry and writes only
+        // its own conflictHint; A's INVALID_INPUT lastError is untouched.
+        let now_b = SystemClock::new().now_ms();
         assert!(record_retryable(
             &dir,
             &tx_b,
             Some(&tag_b),
             None,
-            2_500,
+            now_b,
             CommandError::new(ErrorCode::Network),
         )
         .unwrap());
@@ -5156,13 +6660,13 @@ mod tests {
                 &dir,
                 &tx_b,
                 Some(&tag_b),
-                3_000,
+                now_b + 1,
                 ErrorCode::MembershipConflict
             )
             .unwrap(),
             PendingStoreUpdate::Cleared
         );
-        assert!(pending_list_at(&dir, 3_000).unwrap().is_empty());
+        assert!(pending_list_at(&dir, now_b + 1).unwrap().is_empty());
         assert_eq!(
             pending_membership_summary(&dir, Some(&tag_a))
                 .unwrap()
@@ -5172,12 +6676,17 @@ mod tests {
         let summary_b = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
         assert!(!summary_b.pending);
         assert_eq!(summary_b.count, 0);
+        assert_eq!(summary_b.last_error, None);
         assert_eq!(
-            summary_b.last_error,
-            Some(PendingMembershipLastError::MembershipConflict)
+            summary_b.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Unknown,
+                at: now_b + 1,
+            })
         );
         let json_b = serde_json::to_string(&summary_b).unwrap();
-        assert!(json_b.contains("\"lastError\":\"MEMBERSHIP_CONFLICT\""));
+        assert!(json_b.contains("\"conflictHint\""));
+        assert!(!json_b.contains("lastError"));
         assert!(!json_b.contains("orig-secret-b"));
         assert!(!json_b.contains(&tag_b));
         assert!(!json_b.contains("address"));
@@ -5185,8 +6694,10 @@ mod tests {
         let tag_c = test_tag('c');
         let summary_c = pending_membership_summary(&dir, Some(&tag_c)).unwrap();
         assert_eq!(summary_c.last_error, None);
+        assert_eq!(summary_c.conflict_hint, None);
         let json_c = serde_json::to_string(&summary_c).unwrap();
         assert!(!json_c.contains("lastError"));
+        assert!(!json_c.contains("conflictHint"));
         assert!(!json_c.contains("INVALID_INPUT"));
         assert!(!json_c.contains("MEMBERSHIP_CONFLICT"));
         assert!(!json_c.contains("tx-secret-a"));
@@ -5297,6 +6808,7 @@ mod tests {
                 last_errors,
                 origins,
                 dropped,
+                ..
             } => {
                 assert!(entries.is_empty());
                 assert_eq!(dropped, 2);
@@ -5375,6 +6887,7 @@ mod tests {
             started_at: Some(1),
             retry_after_ms: None,
             last_error: None,
+            conflict_hint: None,
         };
         let json = serde_json::to_string(&summary).unwrap();
         assert!(!json.contains("tx-secret-200"));
@@ -6582,4 +8095,1417 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn conflict_hint_kind_whitelist_and_debug_redaction() {
+        for (raw, kind) in [
+            ("purchase", ConflictHintKind::Purchase),
+            ("restore", ConflictHintKind::Restore),
+            ("switch", ConflictHintKind::Switch),
+            ("unknown", ConflictHintKind::Unknown),
+        ] {
+            assert_eq!(parse_conflict_hint_kind(raw), Some(kind));
+        }
+        for raw in ["", "PURCHASE", "other", "manual"] {
+            assert_eq!(parse_conflict_hint_kind(raw), None);
+        }
+        let hint = PendingMembershipConflictHint {
+            kind: ConflictHintKind::Purchase,
+            at: 42,
+        };
+        let debug = format!("{hint:?}");
+        assert!(debug.contains("Purchase"));
+        assert!(debug.contains("42"));
+    }
+
+    #[test]
+    fn conflict_hint_ttl_is_seven_days_and_purged_on_load_read_write() {
+        let now = SystemClock::new().now_ms();
+        let fresh = PendingMembershipConflictHint {
+            kind: ConflictHintKind::Purchase,
+            at: now,
+        };
+        assert!(fresh.is_fresh(now));
+        assert!(fresh.is_fresh(now + CONFLICT_HINT_TTL_MS - 1));
+        assert!(!fresh.is_fresh(now + CONFLICT_HINT_TTL_MS));
+        let boundary = PendingMembershipConflictHint {
+            kind: ConflictHintKind::Restore,
+            at: now.saturating_sub(CONFLICT_HINT_TTL_MS),
+        };
+        assert!(!boundary.is_fresh(now));
+        assert_eq!(CONFLICT_HINT_TTL_MS, 7 * 24 * 60 * 60 * 1000);
+
+        let dir = temp_data_dir("hint-ttl");
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        let expired_at = now - CONFLICT_HINT_TTL_MS - 5_000;
+        let store = serde_json::json!({
+            "version": 1,
+            "entries": [],
+            "conflictHints": {
+                tag_a.clone(): { "kind": "purchase", "at": expired_at },
+                tag_b.clone(): { "kind": "restore", "at": now },
+            }
+        });
+        write_file(&pending_path(&dir), store.to_string().as_bytes());
+        let summary_a = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert!(!summary_a.pending);
+        assert_eq!(summary_a.conflict_hint, None);
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw["conflictHints"].get(&tag_a).is_none());
+        assert_eq!(raw["conflictHints"][&tag_b]["kind"], "restore");
+        let summary_b = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
+        assert!(!summary_b.pending);
+        assert_eq!(
+            summary_b.conflict_hint,
+            Some(PendingMembershipConflictHint {
+                kind: ConflictHintKind::Restore,
+                at: now,
+            })
+        );
+
+        // Old stores without conflictHints parse unchanged and are not rewritten.
+        let dir_old = temp_data_dir("hint-old-file");
+        let old = br#"{"version":1,"entries":[]}"#;
+        write_file(&pending_path(&dir_old), old);
+        let summary = pending_membership_summary(&dir_old, Some(&tag_a)).unwrap();
+        assert!(!summary.pending);
+        assert_eq!(summary.conflict_hint, None);
+        assert_eq!(std::fs::read(pending_path(&dir_old)).unwrap(), old.to_vec());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir_old);
+    }
+
+    #[test]
+    fn conflict_hint_invalid_entries_are_dropped_and_counted() {
+        let tag = test_tag('a');
+        let now = SystemClock::new().now_ms();
+        let text = format!(
+            r#"{{"version":1,"entries":[],"conflictHints":{{"bad":{{"kind":"purchase","at":{now}}},"{tag}":{{"kind":"mystery","at":{now}}}}},"lastErrors":{{"bad":"INVALID_INPUT"}}}}"#
+        );
+        match parse_pending_text(&text, now).unwrap() {
+            PendingParse::V1 {
+                conflict_hints,
+                conflict_hints_dropped,
+                dropped,
+                ..
+            } => {
+                assert!(conflict_hints.is_empty());
+                assert_eq!(conflict_hints_dropped, 2);
+                assert_eq!(dropped, 3);
+            }
+            _ => panic!("expected v1 parse"),
+        }
+        let malformed_map = format!(
+            r#"{{"version":1,"entries":[],"conflictHints":["{tag}"]}}"#
+        );
+        match parse_pending_text(&malformed_map, now).unwrap() {
+            PendingParse::V1 {
+                conflict_hints_dropped,
+                dropped,
+                ..
+            } => {
+                assert_eq!(conflict_hints_dropped, 1);
+                assert_eq!(dropped, 1);
+            }
+            _ => panic!("expected v1 parse"),
+        }
+    }
+
+    #[test]
+    fn record_conflict_hint_is_idempotent_isolated_and_summary_early_return() {
+        let _guard = REPLAY_TEST_LOCK.blocking_lock();
+        let dir = temp_data_dir("hint-record");
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+
+        // None/invalid tag is a no-op and creates no file.
+        record_conflict_hint(&dir, None, ConflictHintKind::Purchase).unwrap();
+        record_conflict_hint(&dir, Some("not-a-tag"), ConflictHintKind::Purchase).unwrap();
+        assert!(!pending_path(&dir).exists());
+
+        record_conflict_hint(&dir, Some(&tag_a), ConflictHintKind::Purchase).unwrap();
+        assert!(pending_path(&dir).exists());
+        assert_eq!(suppression_marker_count_for_tests(), 0);
+        // No pending entries: summary must still be pending:false + hint.
+        let summary = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert!(!summary.pending);
+        assert_eq!(summary.count, 0);
+        let hint = summary.conflict_hint.expect("hint");
+        assert_eq!(hint.kind, ConflictHintKind::Purchase);
+        assert!(hint.is_fresh(SystemClock::new().now_ms()));
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(json.contains("\"pending\":false"));
+        assert!(json.contains("\"conflictHint\""));
+        assert!(!json.contains(&tag_a));
+        assert!(!json.contains("tx-"));
+
+        // Another account is isolated.
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_b))
+                .unwrap()
+                .conflict_hint,
+            None
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        let object = raw["conflictHints"].as_object().unwrap();
+        assert_eq!(object.len(), 1);
+        assert!(object.contains_key(&tag_a));
+        assert!(raw.get("lastErrors").is_none());
+
+        // Repeating the same kind keeps one bucket and leaves lastErrors alone.
+        record_permanent(
+            &dir,
+            &request(Some("tx-secret-hint"), None),
+            Some(&tag_a),
+            SystemClock::new().now_ms(),
+            ErrorCode::InvalidInput,
+        )
+        .unwrap();
+        record_conflict_hint(&dir, Some(&tag_a), ConflictHintKind::Purchase).unwrap();
+        record_conflict_hint(&dir, Some(&tag_a), ConflictHintKind::Purchase).unwrap();
+        let summary = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert_eq!(
+            summary.last_error,
+            Some(PendingMembershipLastError::InvalidInput)
+        );
+        assert_eq!(
+            summary.conflict_hint.map(|hint| hint.kind),
+            Some(ConflictHintKind::Purchase)
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert_eq!(raw["conflictHints"].as_object().unwrap().len(), 1);
+        assert!(!raw.to_string().contains("tx-secret-hint"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_conflict_hint_only_removes_target_bucket_and_is_strict_on_missing_or_corrupt() {
+        let dir_missing = temp_data_dir("hint-clear-missing");
+        let tag = test_tag('a');
+        clear_conflict_hint(&dir_missing, Some(&tag)).unwrap();
+        clear_conflict_hint(&dir_missing, None).unwrap();
+        assert!(!pending_path(&dir_missing).exists());
+        assert!(!pending_path(&dir_missing).parent().unwrap().exists());
+        clear_conflict_hint(&dir_missing, Some("not-a-tag")).unwrap();
+        assert!(!pending_path(&dir_missing).exists());
+        let _ = std::fs::remove_dir_all(&dir_missing);
+
+        let dir_corrupt = temp_data_dir("hint-clear-corrupt");
+        let corrupt = b"{broken";
+        write_file(&pending_path(&dir_corrupt), corrupt);
+        let error = clear_conflict_hint(&dir_corrupt, Some(&tag)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(
+            std::fs::read(pending_path(&dir_corrupt)).unwrap(),
+            corrupt.to_vec()
+        );
+        assert!(!pending_quarantine_path(&dir_corrupt).exists());
+        let _ = std::fs::remove_dir_all(&dir_corrupt);
+
+        let dir_future = temp_data_dir("hint-clear-future");
+        let future = br#"{"version":2,"entries":[]}"#;
+        write_file(&pending_path(&dir_future), future);
+        let error = clear_conflict_hint(&dir_future, Some(&tag)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(
+            std::fs::read(pending_path(&dir_future)).unwrap(),
+            future.to_vec()
+        );
+        let _ = std::fs::remove_dir_all(&dir_future);
+
+        let dir = temp_data_dir("hint-clear-only");
+        let tag_b = test_tag('b');
+        let now = SystemClock::new().now_ms();
+        let entry = serde_json::json!({
+            "kind": "purchase",
+            "transactionId": "tx-keep-entry",
+            "accountTag": tag.clone(),
+            "startedAt": now,
+            "lastAttemptAt": now,
+            "retryAfterMs": 0,
+        });
+        let store = serde_json::json!({
+            "version": 1,
+            "entries": [entry],
+            "lastErrors": { tag.clone(): "INVALID_INPUT" },
+            "conflictHints": {
+                tag.clone(): { "kind": "purchase", "at": now },
+                tag_b.clone(): { "kind": "restore", "at": now },
+            }
+        });
+        write_file(&pending_path(&dir), store.to_string().as_bytes());
+        clear_conflict_hint(&dir, Some(&tag)).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw["conflictHints"].get(&tag).is_none());
+        assert_eq!(raw["conflictHints"][&tag_b]["kind"], "restore");
+        assert_eq!(raw["lastErrors"][&tag], "INVALID_INPUT");
+        assert_eq!(raw["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(raw["entries"][0]["transactionId"], "tx-keep-entry");
+        // Clearing an absent tag does not rewrite the file.
+        let before = std::fs::read(pending_path(&dir)).unwrap();
+        clear_conflict_hint(&dir, Some(&test_tag('c'))).unwrap();
+        assert_eq!(std::fs::read(pending_path(&dir)).unwrap(), before);
+        let summary_b = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
+        assert_eq!(
+            summary_b.conflict_hint.map(|hint| hint.kind),
+            Some(ConflictHintKind::Restore)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_last_error_and_hint_clears_both_persists_hint_only_and_emits_event() {
+        let _guard = REPLAY_TEST_LOCK.blocking_lock();
+        let dir = temp_data_dir("clear-both");
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        let now = SystemClock::new().now_ms();
+        let store = serde_json::json!({
+            "version": 1,
+            "entries": [],
+            "lastErrors": { tag_a.clone(): "INVALID_INPUT" },
+            "conflictHints": {
+                tag_a.clone(): { "kind": "purchase", "at": now },
+                tag_b.clone(): { "kind": "restore", "at": now },
+            }
+        });
+        write_file(&pending_path(&dir), store.to_string().as_bytes());
+        // clear_last_error keeps its narrow lastErrors-only meaning.
+        clear_last_error(&dir, Some(&tag_a)).unwrap();
+        let summary = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert_eq!(summary.last_error, None);
+        assert_eq!(
+            summary.conflict_hint.map(|hint| hint.kind),
+            Some(ConflictHintKind::Purchase)
+        );
+        // clear_last_error_and_hint removes both for A and leaves B alone.
+        let before_events = pending_event_count_for_tests();
+        clear_last_error_and_hint(&dir, Some(&tag_a)).unwrap();
+        assert!(pending_event_count_for_tests() > before_events);
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw.get("lastErrors").is_none());
+        assert!(raw["conflictHints"].get(&tag_a).is_none());
+        assert_eq!(raw["conflictHints"][&tag_b]["kind"], "restore");
+
+        // Hint-only removal (no lastErrors change) still persists and emits.
+        let before_raw = std::fs::read(pending_path(&dir)).unwrap();
+        let before_events = pending_event_count_for_tests();
+        clear_last_error_and_hint(&dir, Some(&tag_b)).unwrap();
+        assert!(pending_event_count_for_tests() > before_events);
+        let after_raw = std::fs::read(pending_path(&dir)).unwrap();
+        assert_ne!(after_raw, before_raw);
+        let summary_b = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
+        assert_eq!(summary_b.conflict_hint, None);
+
+        // No-op paths never write.
+        let before_raw = std::fs::read(pending_path(&dir)).unwrap();
+        clear_last_error_and_hint(&dir, Some(&tag_b)).unwrap();
+        clear_last_error_and_hint(&dir, None).unwrap();
+        clear_last_error_and_hint(&dir, Some("not-a-tag")).unwrap();
+        assert_eq!(std::fs::read(pending_path(&dir)).unwrap(), before_raw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn suppression_markers_clear_on_account_switch_and_full_wipe() {
+        let _guard = REPLAY_TEST_LOCK.blocking_lock();
+        let dir = temp_data_dir("markers");
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        clear_all_suppression_markers();
+        insert_suppression_marker_for_tests(&tag_a);
+        insert_suppression_marker_for_tests(&tag_b);
+        assert_eq!(suppression_marker_count_for_tests(), 2);
+        clear_suppression_markers_for_account(&tag_a);
+        assert_eq!(suppression_marker_count_for_tests(), 1);
+        insert_suppression_marker_for_tests(&tag_a);
+        clear_pending_store(&dir).unwrap();
+        assert_eq!(suppression_marker_count_for_tests(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn fake_membership_status() -> MembershipStatus {
+        MembershipStatus {
+            active: true,
+            until: 123,
+            tier: "annual".to_owned(),
+            source: "ios".to_owned(),
+            enforced: None,
+            product_id: None,
+            auto_renew: None,
+            pending_product_id: None,
+        }
+    }
+
+    struct FakeSubmitOwnedBridge {
+        snapshot: Mutex<Option<Result<Vec<String>, CommandError>>>,
+        submit: Mutex<Option<Result<MembershipStatus, CommandError>>>,
+        finish_results: Mutex<std::collections::VecDeque<Result<(), CommandError>>>,
+        discard_fail: bool,
+        pause_snapshot: bool,
+        pause_submit: bool,
+        snapshot_started: tokio::sync::Notify,
+        snapshot_release: tokio::sync::Notify,
+        submit_started: tokio::sync::Notify,
+        submit_release: tokio::sync::Notify,
+        snapshot_calls: Mutex<Vec<String>>,
+        submit_calls: Mutex<Vec<AppStoreVerifyRequest>>,
+        finish_calls: Mutex<Vec<(String, FinishTargetKind)>>,
+        discard_calls: Mutex<Vec<(String, FinishTargetKind)>>,
+        current_account_tag: Mutex<Option<String>>,
+    }
+
+    impl FakeSubmitOwnedBridge {
+        fn new(
+            snapshot: Result<Vec<String>, CommandError>,
+            submit: Result<MembershipStatus, CommandError>,
+        ) -> Self {
+            Self {
+                snapshot: Mutex::new(Some(snapshot)),
+                submit: Mutex::new(Some(submit)),
+                finish_results: Mutex::new(std::collections::VecDeque::new()),
+                discard_fail: false,
+                pause_snapshot: false,
+                pause_submit: false,
+                snapshot_started: tokio::sync::Notify::new(),
+                snapshot_release: tokio::sync::Notify::new(),
+                submit_started: tokio::sync::Notify::new(),
+                submit_release: tokio::sync::Notify::new(),
+                snapshot_calls: Mutex::new(Vec::new()),
+                submit_calls: Mutex::new(Vec::new()),
+                finish_calls: Mutex::new(Vec::new()),
+                discard_calls: Mutex::new(Vec::new()),
+                current_account_tag: Mutex::new(None),
+            }
+        }
+
+        fn set_current_account_tag(&self, tag: Option<&str>) {
+            *self
+                .current_account_tag
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = tag.map(str::to_owned);
+        }
+    }
+
+    impl SubmitOwnedBridge for FakeSubmitOwnedBridge {
+        fn submit<'a>(
+            &'a self,
+            request: AppStoreVerifyRequest,
+        ) -> BridgeFuture<'a, Result<MembershipStatus, CommandError>> {
+            Box::pin(async move {
+                self.submit_calls
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(request);
+                if self.pause_submit {
+                    self.submit_started.notify_one();
+                    self.submit_release.notified().await;
+                }
+                self.submit
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    .unwrap_or_else(|| Err(internal()))
+            })
+        }
+
+        fn snapshot<'a>(
+            &'a self,
+            original_transaction_id: String,
+        ) -> BridgeFuture<'a, Result<Vec<String>, CommandError>> {
+            Box::pin(async move {
+                self.snapshot_calls
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(original_transaction_id);
+                if self.pause_snapshot {
+                    self.snapshot_started.notify_one();
+                    self.snapshot_release.notified().await;
+                }
+                self.snapshot
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    .unwrap_or_else(|| Err(internal()))
+            })
+        }
+
+        fn finish<'a>(
+            &'a self,
+            identifier: String,
+            kind: FinishTargetKind,
+        ) -> BridgeFuture<'a, Result<(), CommandError>> {
+            Box::pin(async move {
+                self.finish_calls
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push((identifier, kind));
+                self.finish_results
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .pop_front()
+                    .unwrap_or(Ok(()))
+            })
+        }
+
+        fn discard<'a>(
+            &'a self,
+            identifiers: String,
+            kind: FinishTargetKind,
+        ) -> BridgeFuture<'a, Result<u64, CommandError>> {
+            Box::pin(async move {
+                self.discard_calls
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push((identifiers, kind));
+                if self.discard_fail {
+                    Err(internal())
+                } else {
+                    Ok(0)
+                }
+            })
+        }
+
+        fn current_account_tag(&self) -> Option<String> {
+            self.current_account_tag
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+    }
+
+    #[test]
+    fn subscription_audit_validation_parse_and_error_mapping() {
+        let default = vec![
+            DEFAULT_QUARTERLY_PRODUCT_ID.to_owned(),
+            DEFAULT_ANNUAL_PRODUCT_ID.to_owned(),
+        ];
+        assert_eq!(validate_audit_product_ids(default.clone()).unwrap(), default);
+        let trimmed = vec![
+            format!(" {DEFAULT_ANNUAL_PRODUCT_ID} "),
+            DEFAULT_QUARTERLY_PRODUCT_ID.to_owned(),
+        ];
+        assert_eq!(
+            validate_audit_product_ids(trimmed).unwrap(),
+            vec![
+                DEFAULT_ANNUAL_PRODUCT_ID.to_owned(),
+                DEFAULT_QUARTERLY_PRODUCT_ID.to_owned()
+            ]
+        );
+        for invalid in [
+            vec![],
+            vec![DEFAULT_ANNUAL_PRODUCT_ID.to_owned(); 2],
+            vec!["".to_owned()],
+            vec!["other.product".to_owned()],
+        ] {
+            assert_eq!(
+                validate_audit_product_ids(invalid).unwrap_err().code,
+                ErrorCode::InvalidInput
+            );
+        }
+
+        let parsed = parse_subscription_audit(&serde_json::json!({
+            "chains": [
+                {
+                    "originalTransactionId": "2000000001",
+                    "productId": DEFAULT_ANNUAL_PRODUCT_ID,
+                    "state": "active",
+                    "expiresAtMs": 1700000000000u64
+                },
+                {
+                    "originalTransactionId": "2000000002",
+                    "productId": DEFAULT_QUARTERLY_PRODUCT_ID,
+                    "state": "revoked",
+                    "revokedAtMs": 1700000000001u64
+                },
+                {
+                    "originalTransactionId": "2000000003",
+                    "productId": DEFAULT_ANNUAL_PRODUCT_ID,
+                    "state": "billing_retry"
+                },
+                {
+                    "originalTransactionId": "2000000004",
+                    "productId": DEFAULT_ANNUAL_PRODUCT_ID,
+                    "state": "unknown"
+                }
+            ]
+        }))
+        .expect("audit parse");
+        assert_eq!(parsed.chains.len(), 4);
+        assert_eq!(parsed.chains[0].state, SubscriptionAuditState::Active);
+        assert_eq!(parsed.chains[0].expires_at_ms, Some(1_700_000_000_000));
+        assert_eq!(parsed.chains[1].state, SubscriptionAuditState::Revoked);
+        assert_eq!(parsed.chains[1].revoked_at_ms, Some(1_700_000_000_001));
+        assert_eq!(parsed.chains[2].state, SubscriptionAuditState::BillingRetry);
+        assert_eq!(parsed.chains[3].state, SubscriptionAuditState::Unknown);
+        let debug = format!("{parsed:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("2000000001"));
+        let json = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(json["chains"][0]["originalTransactionId"], "2000000001");
+        assert_eq!(json["chains"][2]["productId"], DEFAULT_ANNUAL_PRODUCT_ID);
+        assert!(json["chains"][2].get("expiresAtMs").is_none());
+        assert_eq!(
+            parse_subscription_audit_state("grace"),
+            Some(SubscriptionAuditState::Grace)
+        );
+        assert_eq!(
+            parse_subscription_audit_state("expired"),
+            Some(SubscriptionAuditState::Expired)
+        );
+        assert_eq!(parse_subscription_audit_state("mystery"), None);
+
+        for bad in [
+            serde_json::json!({"chains": "bad"}),
+            serde_json::json!({"chains": [1]}),
+            serde_json::json!({"chains": [{"originalTransactionId": "1", "productId": "other", "state": "active"}]}),
+            serde_json::json!({"chains": [{"originalTransactionId": "1", "productId": DEFAULT_ANNUAL_PRODUCT_ID, "state": "mystery"}]}),
+            serde_json::json!({"chains": [{"originalTransactionId": "1", "productId": DEFAULT_ANNUAL_PRODUCT_ID, "state": "active", "expiresAtMs": -1}]}),
+            serde_json::json!({"chains": [
+                {"originalTransactionId": "1", "productId": DEFAULT_ANNUAL_PRODUCT_ID, "state": "active"},
+                {"originalTransactionId": "1", "productId": DEFAULT_ANNUAL_PRODUCT_ID, "state": "expired"}
+            ]}),
+            serde_json::json!({"chains": (1..=5).map(|i| serde_json::json!({
+                "originalTransactionId": i.to_string(),
+                "productId": DEFAULT_ANNUAL_PRODUCT_ID,
+                "state": "active"
+            })).collect::<Vec<_>>() }),
+        ] {
+            assert_eq!(
+                parse_subscription_audit(&bad).unwrap_err().code,
+                ErrorCode::Internal
+            );
+        }
+
+        assert_eq!(
+            parse_unfinished_snapshot(&serde_json::json!(["2", "1"])).unwrap(),
+            vec!["2".to_owned(), "1".to_owned()]
+        );
+        assert!(parse_unfinished_snapshot(&serde_json::json!([])).unwrap().is_empty());
+        assert!(parse_unfinished_snapshot(&serde_json::json!(["1", "1"])).is_err());
+        assert!(parse_unfinished_snapshot(&serde_json::json!(["",])).is_err());
+        let at_limit: Vec<String> = (0..MAX_UNFINISHED_SNAPSHOT_IDS)
+            .map(|index| index.to_string())
+            .collect();
+        assert_eq!(
+            parse_unfinished_snapshot(&serde_json::json!(at_limit))
+                .unwrap()
+                .len(),
+            MAX_UNFINISHED_SNAPSHOT_IDS
+        );
+        let over_limit: Vec<String> = (0..=MAX_UNFINISHED_SNAPSHOT_IDS)
+            .map(|index| index.to_string())
+            .collect();
+        assert_eq!(
+            parse_unfinished_snapshot(&serde_json::json!(over_limit))
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            parse_discard_queued(&serde_json::json!({"discarded": 2})).unwrap(),
+            2
+        );
+        assert!(parse_discard_queued(&serde_json::json!({})).is_err());
+
+        for code in ["products_failed", "audit_failed", "audit_cancelled"] {
+            let text = format!(r#"{{"ok":false,"error":{{"code":"{code}"}}}}"#);
+            assert_eq!(
+                parse_envelope(&text).unwrap_err().code,
+                ErrorCode::AppstoreUnavailable,
+                "{code}"
+            );
+        }
+        assert_eq!(
+            parse_envelope(r#"{"ok":false,"error":{"code":"invalid_product"}}"#)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[tokio::test]
+    async fn subscription_audit_host_stub_fails_closed_after_validation() {
+        let ids = vec![DEFAULT_ANNUAL_PRODUCT_ID.to_owned()];
+        #[cfg(not(target_os = "ios"))]
+        assert_eq!(
+            subscription_audit(ids.clone(), false).await.unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            subscription_audit(Vec::new(), false).await.unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_owned_success_exact_finish_discard_and_tombstone() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let dir = temp_data_dir("submit-owned-success");
+        let tag = test_tag('a');
+        let bridge = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000003".to_owned(), "2000000002".to_owned()]),
+            Ok(fake_membership_status()),
+        );
+        let result = run_submit_owned(
+            &bridge,
+            &dir,
+            &tag,
+            " 2000000001 ".to_owned(),
+        )
+        .await
+        .expect("submit owned success");
+        assert_eq!(result, fake_membership_status());
+        assert_eq!(
+            bridge.snapshot_calls.lock().unwrap().clone(),
+            vec!["2000000001".to_owned()]
+        );
+        let submits = bridge.submit_calls.lock().unwrap().clone();
+        assert_eq!(submits.len(), 1);
+        assert_eq!(submits[0].transaction_id, None);
+        assert_eq!(
+            submits[0].original_transaction_id.as_deref(),
+            Some("2000000001")
+        );
+        assert_eq!(
+            bridge.finish_calls.lock().unwrap().clone(),
+            vec![
+                ("2000000002".to_owned(), FinishTargetKind::Transaction),
+                ("2000000003".to_owned(), FinishTargetKind::Transaction),
+            ]
+        );
+        assert_eq!(
+            bridge.discard_calls.lock().unwrap().clone(),
+            vec![(
+                "2000000002,2000000003".to_owned(),
+                FinishTargetKind::Transaction
+            )]
+        );
+        assert!(!pending_path(&dir).exists());
+        assert_eq!(suppression_marker_count_for_tests(), 1);
+        let old_tx = PendingPurchaseTransaction {
+            transaction_id: "2000000002".to_owned(),
+            original_transaction_id: "2000000001".to_owned(),
+        };
+        let new_tx = PendingPurchaseTransaction {
+            transaction_id: "2000000099".to_owned(),
+            original_transaction_id: "2000000001".to_owned(),
+        };
+        // Tombstone filters the finished snapshot id one last time; the next
+        // drain containing only a new same-chain transaction is not suppressed
+        // and drops the tombstone.
+        assert!(filter_pending_transactions(vec![old_tx.clone()]).is_empty());
+        assert_eq!(suppression_marker_count_for_tests(), 1);
+        assert_eq!(
+            filter_pending_transactions(vec![new_tx.clone()]),
+            vec![new_tx.clone()]
+        );
+        assert_eq!(suppression_marker_count_for_tests(), 0);
+        // A tombstone is also removed by an empty confirmation drain.
+        let bridge2 = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000002".to_owned()]),
+            Ok(fake_membership_status()),
+        );
+        run_submit_owned(&bridge2, &dir, &tag, "2000000001".to_owned())
+            .await
+            .expect("second submit");
+        assert!(filter_pending_transactions(vec![old_tx.clone()]).is_empty());
+        assert_eq!(suppression_marker_count_for_tests(), 1);
+        assert!(filter_pending_transactions(Vec::new()).is_empty());
+        assert_eq!(suppression_marker_count_for_tests(), 0);
+        clear_all_suppression_markers();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn submit_owned_409_writes_hint_and_finishes_but_keeps_last_errors() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let dir = temp_data_dir("submit-owned-409");
+        let tag = test_tag('a');
+        let other_tag = test_tag('b');
+        let now = SystemClock::new().now_ms();
+        // Same-chain staged entry and lastError are seeded; another chain stays.
+        assert!(record_retryable(
+            &dir,
+            &request(None, Some("2000000001")),
+            Some(&tag),
+            Some(&pending_context(Some(PendingSubmissionOrigin::Manual))),
+            now,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        assert!(record_retryable(
+            &dir,
+            &request(Some("2000000002"), None),
+            Some(&tag),
+            None,
+            now,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        assert!(record_retryable(
+            &dir,
+            &request(Some("other-tx"), None),
+            Some(&tag),
+            None,
+            now,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        assert_eq!(
+            record_permanent(
+                &dir,
+                &request(Some("invalid-tx"), None),
+                Some(&tag),
+                now,
+                ErrorCode::InvalidInput,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        let bridge = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000002".to_owned()]),
+            Err(CommandError::new(ErrorCode::MembershipConflict)),
+        );
+        bridge.set_current_account_tag(Some(&tag));
+        let error = run_submit_owned(&bridge, &dir, &tag, "2000000001".to_owned())
+            .await
+            .expect_err("conflict");
+        assert_eq!(error.code, ErrorCode::MembershipConflict);
+        // Registration removed only the same-chain staged entry.
+        let entries = pending_list(&dir).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].transaction_id.as_deref(), Some("other-tx"));
+        // 409 wrote only the purchase hint; INVALID_INPUT lastError survives.
+        let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert_eq!(
+            summary.last_error,
+            Some(PendingMembershipLastError::InvalidInput)
+        );
+        assert_eq!(
+            summary.conflict_hint.map(|hint| hint.kind),
+            Some(ConflictHintKind::Purchase)
+        );
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&other_tag))
+                .unwrap()
+                .conflict_hint,
+            None
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw.get("conflictHints").is_some());
+        assert!(raw["lastErrors"].get(&tag).is_some());
+        assert_eq!(
+            bridge.finish_calls.lock().unwrap().clone(),
+            vec![("2000000002".to_owned(), FinishTargetKind::Transaction)]
+        );
+        assert_eq!(
+            bridge.discard_calls.lock().unwrap().clone(),
+            vec![(
+                "2000000002".to_owned(),
+                FinishTargetKind::Transaction
+            )]
+        );
+        clear_all_suppression_markers();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn submit_owned_invalid_input_finishes_without_hint_or_pending_writes() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let dir = temp_data_dir("submit-owned-invalid");
+        let tag = test_tag('a');
+        let bridge = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000002".to_owned()]),
+            Err(CommandError::new(ErrorCode::InvalidInput)),
+        );
+        let error = run_submit_owned(&bridge, &dir, &tag, "2000000001".to_owned())
+            .await
+            .expect_err("invalid input");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(
+            bridge.finish_calls.lock().unwrap().clone(),
+            vec![("2000000002".to_owned(), FinishTargetKind::Transaction)]
+        );
+        assert_eq!(bridge.discard_calls.lock().unwrap().len(), 1);
+        assert!(!pending_path(&dir).exists());
+        let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert_eq!(summary.last_error, None);
+        assert_eq!(summary.conflict_hint, None);
+        clear_all_suppression_markers();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn submit_owned_retryable_and_exceptional_errors_never_finish_or_write() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let tag = test_tag('a');
+        for (idx, code) in [
+            ErrorCode::RateLimited,
+            ErrorCode::AppstoreUnavailable,
+            ErrorCode::Network,
+            ErrorCode::AuthFailed,
+            ErrorCode::Internal,
+            ErrorCode::VaultLocked,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            clear_all_suppression_markers();
+            let dir = temp_data_dir(&format!("submit-owned-retry-{idx}"));
+            let bridge = FakeSubmitOwnedBridge::new(
+                Ok(vec!["2000000002".to_owned()]),
+                Err(CommandError::new(code)),
+            );
+            let error = run_submit_owned(&bridge, &dir, &tag, "2000000001".to_owned())
+                .await
+                .expect_err("retryable");
+            assert_eq!(error.code, code);
+            assert!(bridge.finish_calls.lock().unwrap().is_empty(), "{code:?}");
+            assert!(bridge.discard_calls.lock().unwrap().is_empty(), "{code:?}");
+            assert!(!pending_path(&dir).exists(), "{code:?}");
+            assert_eq!(suppression_marker_count_for_tests(), 1);
+            // Marker keeps suppressing the snapshot id, not a new chain tx.
+            let old_tx = PendingPurchaseTransaction {
+                transaction_id: "2000000002".to_owned(),
+                original_transaction_id: "2000000001".to_owned(),
+            };
+            assert!(filter_pending_transactions(vec![old_tx]).is_empty());
+            assert_eq!(suppression_marker_count_for_tests(), 1);
+            let new_tx = PendingPurchaseTransaction {
+                transaction_id: "2000000099".to_owned(),
+                original_transaction_id: "2000000001".to_owned(),
+            };
+            assert_eq!(
+                filter_pending_transactions(vec![new_tx.clone()]),
+                vec![new_tx]
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        clear_all_suppression_markers();
+    }
+
+    #[tokio::test]
+    async fn submit_owned_snapshot_failure_uses_original_fallback_with_ttl() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let dir = temp_data_dir("submit-owned-fallback");
+        let tag = test_tag('a');
+        let bridge = FakeSubmitOwnedBridge::new(
+            Err(CommandError::new(ErrorCode::Internal)),
+            Ok(fake_membership_status()),
+        );
+        run_submit_owned(&bridge, &dir, &tag, "2000000001".to_owned())
+            .await
+            .expect("fallback success");
+        assert_eq!(
+            bridge.finish_calls.lock().unwrap().clone(),
+            vec![(
+                "2000000001".to_owned(),
+                FinishTargetKind::OriginalTransaction
+            )]
+        );
+        assert_eq!(
+            bridge.discard_calls.lock().unwrap().clone(),
+            vec![(
+                "2000000001".to_owned(),
+                FinishTargetKind::OriginalTransaction
+            )]
+        );
+        {
+            let markers = suppression_markers();
+            let marker = markers.get(&tag).unwrap().first().unwrap();
+            assert!(marker.snapshot_failed);
+            assert!(marker.tombstone);
+            let expires_at = marker.fallback_expires_at_ms.expect("fallback ttl");
+            assert!(expires_at >= marker.captured_at_ms + SUBMISSION_FALLBACK_TTL_MS);
+            assert!(marker.is_active(expires_at - 1));
+            assert!(!marker.is_active(expires_at));
+            assert!(marker.fallback_ttl_expired_at(expires_at));
+        }
+        let pending = PendingPurchaseTransaction {
+            transaction_id: "2000000002".to_owned(),
+            original_transaction_id: "2000000001".to_owned(),
+        };
+        assert!(filter_pending_transactions(vec![pending]).is_empty());
+        let actions = plan_probe_marker_cleanup(&tag);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].identifiers, "2000000001");
+        assert_eq!(actions[0].kind, FinishTargetKind::OriginalTransaction);
+        assert!(actions[0].discard_queued);
+        // Host stub discard fails closed: tombstone is retained for retry.
+        cleanup_submission_markers_on_probe(Some(&tag)).await;
+        assert_eq!(suppression_marker_count_for_tests(), 1);
+        clear_all_suppression_markers();
+
+        // A snapshot-failed fallback marker without a finish (retryable
+        // error) stays active until the next probe review first clears the
+        // Swift queued store by original id (discard_queued=true) and only
+        // then drops the marker. Host stub discard fails closed, so the
+        // marker remains until a successful bridge discard.
+        let bridge_retry = FakeSubmitOwnedBridge::new(
+            Err(CommandError::new(ErrorCode::Internal)),
+            Err(CommandError::new(ErrorCode::RateLimited)),
+        );
+        run_submit_owned(&bridge_retry, &dir, &tag, "2000000001".to_owned())
+            .await
+            .expect_err("retryable fallback");
+        {
+            let markers = suppression_markers();
+            let marker = markers.get(&tag).unwrap().first().unwrap();
+            assert!(marker.snapshot_failed);
+            assert!(!marker.tombstone);
+            assert!(marker.fallback_expires_at_ms.is_some());
+        }
+        assert!(filter_pending_transactions(vec![PendingPurchaseTransaction {
+            transaction_id: "2000000002".to_owned(),
+            original_transaction_id: "2000000001".to_owned(),
+        }])
+        .is_empty());
+        let actions = plan_probe_marker_cleanup(&tag);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].identifiers, "2000000001");
+        assert_eq!(actions[0].kind, FinishTargetKind::OriginalTransaction);
+        assert!(actions[0].discard_queued);
+        cleanup_submission_markers_on_probe(Some(&tag)).await;
+        assert_eq!(suppression_marker_count_for_tests(), 1);
+        clear_all_suppression_markers();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn submit_owned_marker_coarse_to_snapshot_window_and_concurrent_paths() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let dir = temp_data_dir("submit-owned-window");
+        let tag = test_tag('a');
+        // Pause at snapshot: coarse marker (originalID) is active.
+        let mut fake = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000002".to_owned()]),
+            Ok(fake_membership_status()),
+        );
+        fake.pause_snapshot = true;
+        fake.pause_submit = true;
+        let bridge = std::sync::Arc::new(fake);
+        let task_bridge = std::sync::Arc::clone(&bridge);
+        let task_dir = dir.clone();
+        let task_tag = tag.clone();
+        let handle = tokio::spawn(async move {
+            run_submit_owned(
+                task_bridge.as_ref(),
+                &task_dir,
+                &task_tag,
+                "2000000001".to_owned(),
+            )
+            .await
+        });
+        bridge.snapshot_started.notified().await;
+        let original_request = request(None, Some("2000000001"));
+        assert!(submission_suppressed_for(Some(&tag), &original_request));
+        assert!(!submission_suppressed_for(Some(&test_tag('b')), &original_request));
+        assert!(bridge.finish_calls.lock().unwrap().is_empty());
+        assert!(bridge.discard_calls.lock().unwrap().is_empty());
+        let pending_old = PendingPurchaseTransaction {
+            transaction_id: "2000000002".to_owned(),
+            original_transaction_id: "2000000001".to_owned(),
+        };
+        let pending_new = PendingPurchaseTransaction {
+            transaction_id: "2000000099".to_owned(),
+            original_transaction_id: "2000000001".to_owned(),
+        };
+        // Coarse window filters the same chain result layer.
+        assert!(filter_pending_transactions(vec![pending_old.clone()]).is_empty());
+        // Concurrent paced submission is suppressed before touching state.
+        let dummy_gate = std::sync::Arc::new(keel_session::StorageGate::new(dir.clone()));
+        let dummy_state = crate::core::CoreState::new(Ok(dir.clone()), dummy_gate);
+        let paced = submit_appstore_paced(
+            &dummy_state,
+            original_request.clone(),
+            Some(&tag),
+            replay_generation(),
+        )
+        .await;
+        assert!(matches!(paced, PacedSubmitOutcome::Suppressed));
+        // Replay loop pre-check uses the same marker and skips without side
+        // effects (no pending store/lastErrors writes).
+        assert!(replay_submission_suppressed(Some(&tag), &original_request));
+        assert!(!replay_submission_suppressed(
+            Some(&tag),
+            &request(Some("2000000099"), None)
+        ));
+        assert!(!pending_path(&dir).exists());
+        bridge.snapshot_release.notify_one();
+        // Wait until submit is in flight; marker is now tightened to the
+        // snapshot id set.
+        bridge.submit_started.notified().await;
+        // Snapshot tightened: originalID-only requests no longer match.
+        assert!(!submission_suppressed_for(Some(&tag), &original_request));
+        assert!(submission_suppressed_for(
+            Some(&tag),
+            &request(Some("2000000002"), None)
+        ));
+        assert!(!submission_suppressed_for(
+            Some(&tag),
+            &request(Some("2000000099"), None)
+        ));
+        assert!(filter_pending_transactions(vec![pending_old.clone()]).is_empty());
+        assert_eq!(
+            filter_pending_transactions(vec![pending_new.clone()]),
+            vec![pending_new]
+        );
+        bridge.submit_release.notify_one();
+        let result = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("task timeout")
+            .expect("join")
+            .expect("submit owned");
+        assert_eq!(result, fake_membership_status());
+        assert_eq!(bridge.finish_calls.lock().unwrap().len(), 1);
+        clear_all_suppression_markers();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn submit_owned_bridge_errors_keep_marker_or_tombstone() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let dir = temp_data_dir("submit-owned-bridge-errors");
+        let tag = test_tag('a');
+
+        // Finish bridge error: marker stays active (not tombstone), no discard.
+        let bridge = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000002".to_owned()]),
+            Ok(fake_membership_status()),
+        );
+        bridge
+            .finish_results
+            .lock()
+            .unwrap()
+            .push_back(Err(CommandError::new(ErrorCode::Internal)));
+        run_submit_owned(&bridge, &dir, &tag, "2000000001".to_owned())
+            .await
+            .expect("status despite finish error");
+        assert_eq!(bridge.finish_calls.lock().unwrap().len(), 1);
+        assert!(bridge.discard_calls.lock().unwrap().is_empty());
+        {
+            let markers = suppression_markers();
+            let marker = markers.get(&tag).unwrap().first().unwrap();
+            assert!(!marker.tombstone);
+            assert!(marker.finish_bridge_failed);
+        }
+        let actions = plan_probe_marker_cleanup(&tag);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].identifiers, "2000000002");
+        assert_eq!(actions[0].kind, FinishTargetKind::Transaction);
+        assert!(actions[0].discard_queued);
+        let old_tx = PendingPurchaseTransaction {
+            transaction_id: "2000000002".to_owned(),
+            original_transaction_id: "2000000001".to_owned(),
+        };
+        assert!(filter_pending_transactions(vec![old_tx.clone()]).is_empty());
+        clear_all_suppression_markers();
+
+        // Discard bridge error: finish succeeded, marker becomes a tombstone
+        // and filters queued output until a drain confirms absence.
+        let mut bridge = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000002".to_owned()]),
+            Ok(fake_membership_status()),
+        );
+        bridge.discard_fail = true;
+        run_submit_owned(&bridge, &dir, &tag, "2000000001".to_owned())
+            .await
+            .expect("status despite discard error");
+        assert_eq!(bridge.discard_calls.lock().unwrap().len(), 1);
+        {
+            let markers = suppression_markers();
+            let marker = markers.get(&tag).unwrap().first().unwrap();
+            assert!(marker.tombstone);
+        }
+        assert!(filter_pending_transactions(vec![old_tx.clone()]).is_empty());
+        assert_eq!(suppression_marker_count_for_tests(), 1);
+        assert!(filter_pending_transactions(Vec::new()).is_empty());
+        assert_eq!(suppression_marker_count_for_tests(), 0);
+        clear_all_suppression_markers();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn submit_owned_invalid_id_rejects_before_marker_or_bridge() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let dir = temp_data_dir("submit-owned-invalid-id");
+        let tag = test_tag('a');
+        let bridge = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000002".to_owned()]),
+            Ok(fake_membership_status()),
+        );
+        let error = run_submit_owned(&bridge, &dir, &tag, "   ".to_owned())
+            .await
+            .expect_err("blank id");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(suppression_marker_count_for_tests(), 0);
+        assert!(bridge.snapshot_calls.lock().unwrap().is_empty());
+        assert!(bridge.submit_calls.lock().unwrap().is_empty());
+        let too_long = "1".repeat(MAX_TRANSACTION_ID_CHARS + 1);
+        let error = run_submit_owned(&bridge, &dir, &tag, too_long)
+            .await
+            .expect_err("too long");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(suppression_marker_count_for_tests(), 0);
+        clear_all_suppression_markers();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_conflict_hint_guarded_rejects_epoch_or_account_mismatch_without_writing() {
+        let _guard = REPLAY_TEST_LOCK.blocking_lock();
+        let dir = temp_data_dir("conflict-hint-guarded");
+        let tag = test_tag('a');
+        let other = test_tag('b');
+        let epoch = pending_wipe_epoch(&dir);
+        assert_eq!(
+            record_conflict_hint_guarded(&dir, Some(&tag), ConflictHintKind::Purchase, epoch, None)
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert!(!pending_path(&dir).exists());
+        assert_eq!(
+            record_conflict_hint_guarded(
+                &dir,
+                Some(&tag),
+                ConflictHintKind::Purchase,
+                epoch,
+                Some(&other),
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Internal
+        );
+        assert!(!pending_path(&dir).exists());
+        record_conflict_hint_guarded(
+            &dir,
+            Some(&tag),
+            ConflictHintKind::Purchase,
+            epoch,
+            Some(&tag),
+        )
+        .expect("guarded write");
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag))
+                .unwrap()
+                .conflict_hint
+                .map(|hint| hint.kind),
+            Some(ConflictHintKind::Purchase)
+        );
+        clear_pending_store(&dir).unwrap();
+        assert!(!pending_path(&dir).exists());
+        let new_epoch = pending_wipe_epoch(&dir);
+        assert_ne!(epoch, new_epoch);
+        assert_eq!(
+            record_conflict_hint_guarded(
+                &dir,
+                Some(&tag),
+                ConflictHintKind::Purchase,
+                epoch,
+                Some(&tag),
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Internal
+        );
+        assert!(!pending_path(&dir).exists());
+        record_conflict_hint_guarded(
+            &dir,
+            Some(&tag),
+            ConflictHintKind::Purchase,
+            new_epoch,
+            Some(&tag),
+        )
+        .expect("guarded write after wipe");
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag))
+                .unwrap()
+                .conflict_hint
+                .map(|hint| hint.kind),
+            Some(ConflictHintKind::Purchase)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn submit_owned_snapshot_tightening_keeps_new_same_chain_entry_and_original_only_rejected() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let dir = temp_data_dir("submit-owned-snapshot-tighten");
+        let tag = test_tag('c');
+        let now = SystemClock::new().now_ms();
+        let marker_id =
+            register_submission_marker(&dir, &tag, "2000000001").expect("marker");
+        // Entries staged after coarse registration: one snapshot tx id and a
+        // newer same-chain transaction id with the same original id.
+        let snapshot_entry = PendingMembershipEntry {
+            kind: PendingMembershipKind::Purchase,
+            transaction_id: Some("2000000002".to_owned()),
+            original_transaction_id: None,
+            account_tag: Some(tag.clone()),
+            started_at: now,
+            product_id: None,
+            from_entitlement: None,
+            last_attempt_at: now,
+            retry_after_ms: 0,
+        };
+        let new_entry = PendingMembershipEntry {
+            kind: PendingMembershipKind::Purchase,
+            transaction_id: Some("2000000099".to_owned()),
+            original_transaction_id: None,
+            account_tag: Some(tag.clone()),
+            started_at: now,
+            product_id: None,
+            from_entitlement: None,
+            last_attempt_at: now,
+            retry_after_ms: 0,
+        };
+        pending_write_locked(
+            &dir,
+            &[snapshot_entry, new_entry.clone()],
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .unwrap();
+        update_submission_marker_snapshot(
+            &dir,
+            &tag,
+            marker_id,
+            Ok(vec!["2000000002".to_owned()]),
+        );
+        let entries = pending_list(&dir).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].transaction_id.as_deref(), Some("2000000099"));
+        // Snapshot set tightened: originalID-only requests and new chain tx do
+        // not match; only the snapshot transaction id is suppressed.
+        assert!(!submission_suppressed_for(
+            Some(&tag),
+            &request(None, Some("2000000001"))
+        ));
+        assert!(submission_suppressed_for(
+            Some(&tag),
+            &request(Some("2000000002"), None)
+        ));
+        assert!(!submission_suppressed_for(
+            Some(&tag),
+            &request(Some("2000000099"), None)
+        ));
+        let suppressed = filter_pending_transactions(vec![PendingPurchaseTransaction {
+            transaction_id: "2000000002".to_owned(),
+            original_transaction_id: "2000000001".to_owned(),
+        }]);
+        assert!(suppressed.is_empty());
+        let kept = filter_pending_transactions(vec![PendingPurchaseTransaction {
+            transaction_id: "2000000099".to_owned(),
+            original_transaction_id: "2000000001".to_owned(),
+        }]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].transaction_id, "2000000099");
+        clear_all_suppression_markers();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn submit_owned_409_in_flight_wipe_or_account_change_skips_hint_write() {
+        let _guard = REPLAY_TEST_LOCK.lock().await;
+        clear_all_suppression_markers();
+        let tag = test_tag('a');
+        let other = test_tag('b');
+
+        // Case 1: wipe/logout during HTTP in-flight increments the wipe epoch;
+        // the 409 hint write must not recreate the deleted pending store even
+        // though the bridge still reports the old tag.
+        let dir = temp_data_dir("submit-owned-409-wipe");
+        let mut fake = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000002".to_owned()]),
+            Err(CommandError::new(ErrorCode::MembershipConflict)),
+        );
+        fake.pause_submit = true;
+        fake.set_current_account_tag(Some(&tag));
+        let bridge = std::sync::Arc::new(fake);
+        let task_bridge = std::sync::Arc::clone(&bridge);
+        let task_dir = dir.clone();
+        let task_tag = tag.clone();
+        let handle = tokio::spawn(async move {
+            run_submit_owned(
+                task_bridge.as_ref(),
+                &task_dir,
+                &task_tag,
+                "2000000001".to_owned(),
+            )
+            .await
+        });
+        bridge.submit_started.notified().await;
+        clear_pending_store(&dir).unwrap();
+        assert!(!pending_path(&dir).exists());
+        bridge.submit_release.notify_one();
+        let error = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("task timeout")
+            .expect("join")
+            .expect_err("conflict");
+        assert_eq!(error.code, ErrorCode::MembershipConflict);
+        assert!(!pending_path(&dir).exists());
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag))
+                .unwrap()
+                .conflict_hint,
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Case 2: account logout/switch during HTTP in-flight (same wipe
+        // epoch) must skip writing the old tag's hint.
+        clear_all_suppression_markers();
+        let dir = temp_data_dir("submit-owned-409-switch");
+        let mut fake = FakeSubmitOwnedBridge::new(
+            Ok(vec!["2000000002".to_owned()]),
+            Err(CommandError::new(ErrorCode::MembershipConflict)),
+        );
+        fake.pause_submit = true;
+        fake.set_current_account_tag(Some(&tag));
+        let bridge = std::sync::Arc::new(fake);
+        let task_bridge = std::sync::Arc::clone(&bridge);
+        let task_dir = dir.clone();
+        let task_tag = tag.clone();
+        let handle = tokio::spawn(async move {
+            run_submit_owned(
+                task_bridge.as_ref(),
+                &task_dir,
+                &task_tag,
+                "2000000001".to_owned(),
+            )
+            .await
+        });
+        bridge.submit_started.notified().await;
+        bridge.set_current_account_tag(Some(&other));
+        bridge.submit_release.notify_one();
+        let error = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("task timeout")
+            .expect("join")
+            .expect_err("conflict");
+        assert_eq!(error.code, ErrorCode::MembershipConflict);
+        assert!(!pending_path(&dir).exists());
+        clear_all_suppression_markers();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

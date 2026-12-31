@@ -17429,3 +17429,175 @@ async fn corrupt_settings_fail_closed_for_messaging_and_recover_on_explicit_save
     );
     assert!(requests.requests[0].filtered);
 }
+
+#[tokio::test]
+async fn ownership_check_posts_ids_and_decodes_statuses() {
+    let harness = harness("membership-ownership-check-ok", true);
+    login(&harness).await;
+    harness.mock.push(
+        200,
+        json!({
+            "results": [
+                { "originalTransactionId": "2000000123", "status": "owned_current" },
+                { "originalTransactionId": "2000000124", "status": "bound_other" },
+                { "originalTransactionId": "2000000125", "status": "unbound" },
+            ]
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    let result = harness
+        .service
+        .membership_ownership_check(vec![
+            " 2000000123 ".to_owned(),
+            "2000000124".to_owned(),
+            "2000000125".to_owned(),
+        ])
+        .await
+        .expect("ownership check");
+    assert_eq!(result.results.len(), 3);
+    assert_eq!(
+        result.results[0].status,
+        super::membership::OwnershipCheckStatus::OwnedCurrent
+    );
+    assert_eq!(
+        result.results[1].status,
+        super::membership::OwnershipCheckStatus::BoundOther
+    );
+    assert_eq!(
+        result.results[2].status,
+        super::membership::OwnershipCheckStatus::Unbound
+    );
+    let requests = harness.mock.requests();
+    let request = requests.last().expect("request");
+    assert_eq!(request.method, super::transport::HttpMethod::Post);
+    assert!(request
+        .url
+        .ends_with("/v1/membership/appstore/ownership-check"));
+    assert!(request.bearer.is_some());
+    let body: Value =
+        serde_json::from_slice(request.body.as_deref().expect("body")).expect("json body");
+    assert_eq!(
+        body,
+        json!({ "originalTransactionIds": ["2000000123", "2000000124", "2000000125"] })
+    );
+}
+
+#[tokio::test]
+async fn ownership_check_maps_server_and_transport_errors() {
+    let test_harness = harness("membership-ownership-check-errors", true);
+    login(&test_harness).await;
+
+    test_harness.mock.push_response(HttpResponse {
+        status: 400,
+        body: br#"{"error":{"code":"invalid_transaction"}}"#.to_vec(),
+        retry_after_ms: None,
+    });
+    let error = test_harness
+        .service
+        .membership_ownership_check(vec!["123".to_owned()])
+        .await
+        .expect_err("invalid transaction");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+
+    test_harness.mock.push_response(HttpResponse {
+        status: 400,
+        body: br#"{"error":{"code":"invalid_request"}}"#.to_vec(),
+        retry_after_ms: None,
+    });
+    let error = test_harness
+        .service
+        .membership_ownership_check(vec!["123".to_owned()])
+        .await
+        .expect_err("invalid request");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+
+    let auth_harness = harness("membership-ownership-check-401", true);
+    login(&auth_harness).await;
+    auth_harness.mock.push_response(HttpResponse {
+        status: 401,
+        body: br#"{"error":{"code":"unauthorized"}}"#.to_vec(),
+        retry_after_ms: None,
+    });
+    auth_harness.mock.push_response(HttpResponse {
+        status: 401,
+        body: br#"{"error":{"code":"unauthorized"}}"#.to_vec(),
+        retry_after_ms: None,
+    });
+    let error = auth_harness
+        .service
+        .membership_ownership_check(vec!["123".to_owned()])
+        .await
+        .expect_err("unauthorized");
+    assert_eq!(error.code, ErrorCode::AuthFailed);
+
+    test_harness.mock.push_response(HttpResponse {
+        status: 429,
+        body: br#"{"error":{"code":"rate_limited"}}"#.to_vec(),
+        retry_after_ms: Some(1_500),
+    });
+    let error = test_harness
+        .service
+        .membership_ownership_check(vec!["123".to_owned()])
+        .await
+        .expect_err("rate limited");
+    assert_eq!(error.code, ErrorCode::RateLimited);
+    assert_eq!(error.retry_after_ms, Some(1_500));
+
+    test_harness.mock.push_response(HttpResponse {
+        status: 503,
+        body: br#"{"error":{"code":"appstore_unavailable"}}"#.to_vec(),
+        retry_after_ms: Some(2_000),
+    });
+    let error = test_harness
+        .service
+        .membership_ownership_check(vec!["123".to_owned()])
+        .await
+        .expect_err("appstore unavailable");
+    assert_eq!(error.code, ErrorCode::AppstoreUnavailable);
+    assert_eq!(error.retry_after_ms, Some(2_000));
+
+    test_harness.mock.push_response(HttpResponse {
+        status: 500,
+        body: br#"{"error":{"code":"internal"}}"#.to_vec(),
+        retry_after_ms: None,
+    });
+    let error = test_harness
+        .service
+        .membership_ownership_check(vec!["123".to_owned()])
+        .await
+        .expect_err("internal");
+    assert_eq!(error.code, ErrorCode::Internal);
+
+    test_harness
+        .mock
+        .push_error(TransportError::Offline);
+    let error = test_harness
+        .service
+        .membership_ownership_check(vec!["123".to_owned()])
+        .await
+        .expect_err("offline");
+    assert_eq!(error.code, ErrorCode::Network);
+}
+
+#[tokio::test]
+async fn ownership_check_rejects_invalid_batch_without_request() {
+    let harness = harness("membership-ownership-check-validation", true);
+    login(&harness).await;
+    let before = harness.mock.requests().len();
+    for ids in [
+        vec![],
+        vec!["1".to_owned(); 5],
+        vec!["".to_owned()],
+        vec!["12x".to_owned()],
+        vec!["1".repeat(65)],
+    ] {
+        let error = harness
+            .service
+            .membership_ownership_check(ids)
+            .await
+            .expect_err("invalid batch");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+    assert_eq!(harness.mock.requests().len(), before);
+}

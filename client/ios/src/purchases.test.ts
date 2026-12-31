@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type {
+  MembershipStatus,
+  OwnershipCheckResult,
   PendingMembershipSummary,
   PendingPurchaseTransaction,
   PurchaseProduct,
   PurchaseRestoreResult,
   PurchaseResult,
+  SubscriptionAuditResult,
 } from "@keel/contracts";
 
 import {
@@ -180,6 +183,115 @@ test("iOS purchase adapter passes through restore cancellation and pending summa
     await createIosPurchases(unknownError.runtime).pendingMembership?.(),
     { pending: false, count: 0 },
   );
+});
+
+test("iOS purchase adapter maps audit, ownership and owned-submit commands", async () => {
+  const audit = {
+    chains: [
+      {
+        originalTransactionId: "100",
+        productId: "keel.membership.annual",
+        state: "active",
+        expiresAtMs: 1730000000000,
+      },
+    ],
+  } satisfies SubscriptionAuditResult;
+  const ownership = {
+    results: [
+      { originalTransactionId: "100", status: "owned_current" },
+      { originalTransactionId: "101", status: "bound_other" },
+    ],
+  } satisfies OwnershipCheckResult;
+  const status = {
+    active: true,
+    until: 1730000000000,
+    tier: "plus",
+    source: "ios",
+  } satisfies MembershipStatus;
+  const { runtime, calls } = fakeRuntime(async (command) => {
+    switch (command) {
+      case "purchases_subscription_audit":
+        return audit;
+      case "purchases_ownership_check":
+        return ownership;
+      case "purchases_submit_owned":
+        return status;
+      default:
+        return null;
+    }
+  });
+  const purchases = createIosPurchases(runtime);
+  assert.deepEqual(await purchases.subscriptionAudit?.({ sync: true }), audit);
+  assert.deepEqual(await purchases.subscriptionAudit?.({}), audit);
+  assert.deepEqual(await purchases.ownershipCheck?.(["100", "101"]), ownership);
+  assert.deepEqual(await purchases.submitOwnedTransaction?.("100"), status);
+  assert.equal(await purchases.recordConflictHint?.("purchase"), undefined);
+  assert.equal(await purchases.clearConflictHint?.(), undefined);
+  const productIds = ["keel.membership.quarterly", "keel.membership.annual"];
+  assert.deepEqual(calls, [
+    {
+      command: "purchases_subscription_audit",
+      args: { productIds, sync: true },
+    },
+    {
+      command: "purchases_subscription_audit",
+      args: { productIds, sync: false },
+    },
+    {
+      command: "purchases_ownership_check",
+      args: { originalTransactionIds: ["100", "101"] },
+    },
+    {
+      command: "purchases_submit_owned",
+      args: { originalTransactionId: "100" },
+    },
+    {
+      command: "purchases_record_conflict_hint",
+      args: { kind: "purchase" },
+    },
+    { command: "purchases_clear_conflict_hint", args: undefined },
+  ]);
+});
+
+test("iOS purchase adapter maps valid conflictHint and drops invalid values", async () => {
+  const valid = fakeRuntime(async (command) => {
+    assert.equal(command, "purchases_pending_membership");
+    return {
+      pending: false,
+      count: 0,
+      lastError: "MEMBERSHIP_CONFLICT",
+      conflictHint: { kind: "switch", at: 1730000000000 },
+    } satisfies PendingMembershipSummary;
+  });
+  assert.deepEqual(await createIosPurchases(valid.runtime).pendingMembership?.(), {
+    pending: false,
+    count: 0,
+    lastError: "MEMBERSHIP_CONFLICT",
+    conflictHint: { kind: "switch", at: 1730000000000 },
+  });
+
+  const invalidValues: unknown[] = [
+    { kind: "other", at: 1730000000000 },
+    { kind: "purchase", at: "bad" },
+    { kind: "purchase", at: -1 },
+    { kind: "purchase" },
+    "conflict",
+    null,
+  ];
+  for (const conflictHint of invalidValues) {
+    const invalid = fakeRuntime(async (command) => {
+      assert.equal(command, "purchases_pending_membership");
+      return {
+        pending: false,
+        count: 0,
+        conflictHint,
+      } as unknown as PendingMembershipSummary;
+    });
+    assert.deepEqual(
+      await createIosPurchases(invalid.runtime).pendingMembership?.(),
+      { pending: false, count: 0 },
+    );
+  }
 });
 
 test("iOS core client forwards local submit context only when provided", async () => {

@@ -226,6 +226,10 @@ pub async fn membership_submit_appstore(
     // submission starts so a logout/switch/wipe during the await can never
     // attribute the outcome to a new account or resurrect a wiped store.
     let account_tag = state.current_account_tag().await;
+    if crate::purchases::submission_suppressed_for(account_tag.as_deref(), &request) {
+        crate::log::log_line("keel-ios: iap stage=rust_submit_suppressed");
+        return Err(CommandError::new(ErrorCode::AppstoreUnavailable));
+    }
     let expected_generation = crate::purchases::replay_generation();
     let data_dir = state.app_data_dir().ok();
     let wipe_epoch = data_dir
@@ -249,6 +253,10 @@ pub async fn membership_submit_appstore(
     .await
     {
         PacedSubmitOutcome::Done(outcome) => outcome,
+        PacedSubmitOutcome::Suppressed => {
+            crate::log::log_line("keel-ios: iap stage=rust_submit_suppressed");
+            return Err(CommandError::new(ErrorCode::AppstoreUnavailable));
+        }
         PacedSubmitOutcome::Superseded => {
             let current_account_tag = state.current_account_tag().await;
             return handle_superseded_submission(
@@ -339,7 +347,7 @@ async fn clear_pending_last_error(state: &CoreState) {
         return;
     };
     let account_tag = state.current_account_tag().await;
-    if crate::purchases::clear_last_error(&data_dir, account_tag.as_deref()).is_err() {
+    if crate::purchases::clear_last_error_and_hint(&data_dir, account_tag.as_deref()).is_err() {
         crate::core::log_warn("membership pending last error clear failed");
     }
 }
@@ -406,6 +414,101 @@ pub async fn purchases_pending_membership(
         crate::purchases::request_replay(state.inner().clone());
     }
     Ok(summary)
+}
+
+/// Read-only ownership preflight; forwards 1–4 original transaction ids to
+/// `POST /v1/membership/appstore/ownership-check`. Never logs ids.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn purchases_ownership_check(
+    state: State<'_, CoreState>,
+    original_transaction_ids: Vec<String>,
+) -> Result<keel_session::messaging::membership::OwnershipCheckResult, CommandError> {
+    state.guard_command("purchases_ownership_check")?;
+    state.ensure_purchases_available()?;
+    state.membership_ownership_check(original_transaction_ids).await
+}
+
+/// Idempotently records a conflict hint for the current account. Used only by
+/// JS paths that bypass the Rust submit wrapper.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn purchases_record_conflict_hint(
+    state: State<'_, CoreState>,
+    kind: String,
+) -> Result<(), CommandError> {
+    state.guard_command("purchases_record_conflict_hint")?;
+    state.ensure_purchases_available()?;
+    let kind = crate::purchases::parse_conflict_hint_kind(&kind)
+        .ok_or_else(crate::error::invalid_input)?;
+    let data_dir = state.app_data_dir()?;
+    let wipe_epoch = crate::purchases::pending_wipe_epoch(&data_dir);
+    let account_tag = state.current_account_tag().await;
+    let current_account_tag = state.current_account_tag_sync();
+    crate::purchases::record_conflict_hint_guarded(
+        &data_dir,
+        account_tag.as_deref(),
+        kind,
+        wipe_epoch,
+        current_account_tag.as_deref(),
+    )
+}
+
+/// Clears only the current account's conflict hint (never lastErrors) for JS
+/// success/no-conflict paths. Best effort: store failures are logged without
+/// sensitive values and never block the caller.
+#[tauri::command]
+pub async fn purchases_clear_conflict_hint(
+    state: State<'_, CoreState>,
+) -> Result<(), CommandError> {
+    state.guard_command("purchases_clear_conflict_hint")?;
+    state.ensure_purchases_available()?;
+    let Ok(data_dir) = state.app_data_dir() else {
+        return Ok(());
+    };
+    let account_tag = state.current_account_tag().await;
+    if crate::purchases::clear_conflict_hint(&data_dir, account_tag.as_deref()).is_err() {
+        crate::core::log_warn("membership conflict hint clear failed");
+    }
+    Ok(())
+}
+
+/// Local read-only StoreKit subscription audit. `sync` is true only for an
+/// explicit user recheck; results and logs carry no transaction ids.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn purchases_subscription_audit(
+    state: State<'_, CoreState>,
+    product_ids: Vec<String>,
+    sync: bool,
+) -> Result<crate::purchases::SubscriptionAuditResult, CommandError> {
+    state.guard_command("purchases_subscription_audit")?;
+    state.ensure_purchases_available()?;
+    let account_tag = state.current_account_tag_sync();
+    let result = crate::purchases::subscription_audit(product_ids, sync).await?;
+    crate::purchases::cleanup_submission_markers_on_probe(account_tag.as_deref()).await;
+    Ok(result)
+}
+
+/// Submits an already-owned original transaction chain directly through the
+/// kernel membership endpoint. Registers a coarse suppression marker
+/// synchronously before any await/HTTP; never writes pending entries or
+/// lastErrors (409 writes only the conflict hint).
+#[tauri::command(rename_all = "camelCase")]
+pub async fn purchases_submit_owned(
+    state: State<'_, CoreState>,
+    original_transaction_id: String,
+) -> Result<MembershipStatus, CommandError> {
+    state.guard_command("purchases_submit_owned")?;
+    state.ensure_purchases_available()?;
+    let account_tag = state
+        .current_account_tag_sync()
+        .ok_or_else(|| CommandError::new(ErrorCode::AuthFailed))?;
+    let data_dir = state.app_data_dir()?;
+    crate::purchases::submit_owned(
+        state.inner(),
+        &data_dir,
+        &account_tag,
+        original_transaction_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1214,6 +1317,61 @@ mod tests {
             .iter()
             .all(|line| !line.contains("tx-secret-active")));
         crate::purchases::cancel_replay("test_active_schedule_cleanup");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn new_purchase_commands_register_twice_and_fail_closed_when_invalidated() {
+        let source = include_str!("lib.rs");
+        for command in [
+            "purchases_subscription_audit",
+            "purchases_ownership_check",
+            "purchases_submit_owned",
+            "purchases_record_conflict_hint",
+            "purchases_clear_conflict_hint",
+        ] {
+            assert_eq!(
+                source.matches(&format!("commands::{command},")).count(),
+                2,
+                "{command} must be registered in both debug and release handlers"
+            );
+        }
+        let (dir, state) = superseded_test_state("new-purchase-command-gates");
+        for command in [
+            "purchases_subscription_audit",
+            "purchases_ownership_check",
+            "purchases_submit_owned",
+            "purchases_record_conflict_hint",
+            "purchases_clear_conflict_hint",
+        ] {
+            assert!(state.guard_command(command).is_ok());
+            assert_eq!(
+                state.ensure_purchases_available().unwrap_err().code,
+                ErrorCode::VaultLocked,
+                "{command} must fail closed while locked/network-closed"
+            );
+        }
+        let marker = crate::session_invalidation::SessionInvalidationMarker::new(None, 4409);
+        assert!(crate::session_invalidation::write_session_invalidation_marker_at(
+            &crate::session_invalidation::marker_path(&dir),
+            &marker
+        ));
+        for command in [
+            "purchases_subscription_audit",
+            "purchases_ownership_check",
+            "purchases_submit_owned",
+            "purchases_record_conflict_hint",
+            "purchases_clear_conflict_hint",
+        ] {
+            assert_eq!(
+                state.guard_command(command).unwrap_err().code,
+                ErrorCode::VaultLocked,
+                "{command} must not be in the invalidation allowlist"
+            );
+            assert_eq!(
+                state.ensure_purchases_available().unwrap_err().code,
+                ErrorCode::VaultLocked
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

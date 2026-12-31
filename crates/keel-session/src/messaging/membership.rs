@@ -84,9 +84,93 @@ impl fmt::Debug for AppStoreVerifyRequest {
 
 /// Server limit on a submitted id (mirrors `server/src/membership.ts`).
 const MAX_TRANSACTION_ID_CHARS: usize = 64;
+/// Server limit for one read-only ownership-check batch.
+const MAX_OWNERSHIP_CHECK_IDS: usize = 4;
 
 fn invalid_input() -> CommandError {
     CommandError::new(ErrorCode::InvalidInput)
+}
+
+/// Read-only server ownership-check request (`POST
+/// /v1/membership/appstore/ownership-check`). `Debug` redacts transaction ids.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnershipCheckRequest {
+    pub original_transaction_ids: Vec<String>,
+}
+
+impl fmt::Debug for OwnershipCheckRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnershipCheckRequest")
+            .field("original_transaction_ids", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Server-side ownership verdict for one original transaction id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnershipCheckStatus {
+    BoundOther,
+    OwnedCurrent,
+    Unbound,
+}
+
+/// Ownership verdict echoed for one requested original transaction id.
+/// `Debug` redacts the transaction id.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnershipCheckResultItem {
+    pub original_transaction_id: String,
+    pub status: OwnershipCheckStatus,
+}
+
+impl fmt::Debug for OwnershipCheckResultItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnershipCheckResultItem")
+            .field("original_transaction_id", &"<redacted>")
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
+/// Result of the read-only server ownership check. `Debug` redacts ids.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnershipCheckResult {
+    pub results: Vec<OwnershipCheckResultItem>,
+}
+
+impl fmt::Debug for OwnershipCheckResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnershipCheckResult")
+            .field("results", &self.results)
+            .finish()
+    }
+}
+
+impl OwnershipCheckRequest {
+    /// Trims and validates the batch exactly like the server: 1–4 numeric ids
+    /// of at most 64 ASCII digits. Duplicates are not silently deduplicated;
+    /// the server rejects them with `invalid_request`.
+    fn validated(mut self) -> Result<Self, CommandError> {
+        if self.original_transaction_ids.is_empty()
+            || self.original_transaction_ids.len() > MAX_OWNERSHIP_CHECK_IDS
+        {
+            return Err(invalid_input());
+        }
+        for id in &mut self.original_transaction_ids {
+            let trimmed = id.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > MAX_TRANSACTION_ID_CHARS
+                || !trimmed.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return Err(invalid_input());
+            }
+            *id = trimmed.to_owned();
+        }
+        Ok(self)
+    }
 }
 
 impl AppStoreVerifyRequest {
@@ -157,6 +241,39 @@ impl MessagingService {
             .authorized_json(
                 HttpMethod::Post,
                 "/v1/membership/appstore",
+                Some(&Value::Object(body)),
+            )
+            .await?;
+        http::decode_json(&bytes).map_err(CommandError::from)
+    }
+
+    /// Read-only ownership preflight for 1–4 original transaction ids. The
+    /// server verifies Apple's current subscription record and the Keel ledger
+    /// without writing business data; this method never logs transaction ids
+    /// or the request body.
+    pub async fn membership_ownership_check(
+        &self,
+        original_transaction_ids: Vec<String>,
+    ) -> Result<OwnershipCheckResult, CommandError> {
+        let request = OwnershipCheckRequest {
+            original_transaction_ids,
+        }
+        .validated()?;
+        let mut body = Map::new();
+        body.insert(
+            "originalTransactionIds".to_owned(),
+            Value::Array(
+                request
+                    .original_transaction_ids
+                    .into_iter()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+        let bytes = self
+            .authorized_json(
+                HttpMethod::Post,
+                "/v1/membership/appstore/ownership-check",
                 Some(&Value::Object(body)),
             )
             .await?;
@@ -314,4 +431,67 @@ mod tests {
             Some(&Value::String("keel.membership.quarterly".to_owned()))
         );
     }
+    #[test]
+    fn ownership_check_request_validates_and_redacts_ids() {
+        let request = OwnershipCheckRequest {
+            original_transaction_ids: vec![
+                " 2000000123 ".to_owned(),
+                "2000000124".to_owned(),
+            ],
+        };
+        let validated = request.clone().validated().unwrap();
+        assert_eq!(
+            validated.original_transaction_ids,
+            vec!["2000000123".to_owned(), "2000000124".to_owned()]
+        );
+        let debug = format!("{request:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("2000000123"));
+        assert!(!debug.contains("2000000124"));
+
+        for ids in [
+            vec![],
+            vec!["1".to_owned(); MAX_OWNERSHIP_CHECK_IDS + 1],
+            vec!["".to_owned()],
+            vec!["  ".to_owned()],
+            vec!["abc".to_owned()],
+            vec!["12x".to_owned()],
+            vec!["1".repeat(MAX_TRANSACTION_ID_CHARS + 1)],
+        ] {
+            let request = OwnershipCheckRequest {
+                original_transaction_ids: ids,
+            };
+            assert_eq!(
+                request.validated().unwrap_err().code,
+                ErrorCode::InvalidInput
+            );
+        }
+        // Duplicates are forwarded for the server's strict rejection.
+        let duplicate = OwnershipCheckRequest {
+            original_transaction_ids: vec!["123".to_owned(), "123".to_owned()],
+        };
+        assert_eq!(duplicate.validated().unwrap().original_transaction_ids.len(), 2);
+    }
+
+    #[test]
+    fn ownership_check_result_parses_statuses_and_redacts_ids() {
+        let result: OwnershipCheckResult = serde_json::from_str(
+            r#"{"results":[{"originalTransactionId":"1001","status":"owned_current"},{"originalTransactionId":"1002","status":"bound_other"},{"originalTransactionId":"1003","status":"unbound"}]}"#,
+        )
+        .expect("deserialize");
+        assert_eq!(result.results.len(), 3);
+        assert_eq!(result.results[0].status, OwnershipCheckStatus::OwnedCurrent);
+        assert_eq!(result.results[1].status, OwnershipCheckStatus::BoundOther);
+        assert_eq!(result.results[2].status, OwnershipCheckStatus::Unbound);
+        let debug = format!("{result:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("1001"));
+        assert!(!debug.contains("1002"));
+        assert!(!debug.contains("1003"));
+        assert!(serde_json::from_str::<OwnershipCheckResult>(
+            r#"{"results":[{"originalTransactionId":"1","status":"mystery"}]}"#
+        )
+        .is_err());
+    }
+
 }

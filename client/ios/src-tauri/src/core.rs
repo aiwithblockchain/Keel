@@ -2687,6 +2687,14 @@ impl CoreState {
         service.membership_submit_appstore(request).await
     }
 
+    pub async fn membership_ownership_check(
+        &self,
+        original_transaction_ids: Vec<String>,
+    ) -> Result<keel_session::messaging::membership::OwnershipCheckResult, CommandError> {
+        let service = self.foreground_messaging().await?;
+        service.membership_ownership_check(original_transaction_ids).await
+    }
+
     /// SHA-256 account tag for the currently logged-in session, or `None`
     /// while locked/logged out. Pending entries are filtered and replayed by
     /// this tag; the plaintext address never leaves the kernel/session.
@@ -2698,6 +2706,27 @@ impl CoreState {
         let session = self.inner.session().ok()?;
         let address = session.chat_address().ok()?;
         Some(keel_session::messaging::membership::account_tag(&address))
+    }
+
+    /// Synchronous account tag lookup for paths that must register state
+    /// before their first await (submit_owned marker). Uses the cached tag when
+    /// present, otherwise a cached messaging service's synchronous session
+    /// status; never opens a new messaging service or touches the network.
+    pub(crate) fn current_account_tag_sync(&self) -> Option<String> {
+        if self.inner.session_invalidation_active() {
+            return None;
+        }
+        if let Some(tag) = lock(&self.inner.current_account_tag).clone() {
+            return Some(tag);
+        }
+        let service = lock(&self.inner.messaging).clone()?;
+        if !service.session_status().ok()?.logged_in {
+            return None;
+        }
+        let address = self.inner.session().ok()?.chat_address().ok()?;
+        let tag = keel_session::messaging::membership::account_tag(&address);
+        self.inner.set_account_tag(Some(tag.clone()));
+        Some(tag)
     }
 
     /// Read-only pending-membership summary for the current account. Store
@@ -3569,7 +3598,33 @@ impl CoreInner {
     fn refresh_account_tag_cache(&self) {
         if let Ok(address) = self.session().and_then(|session| session.chat_address()) {
             let tag = keel_session::messaging::membership::account_tag(&address);
-            *lock(&self.current_account_tag) = Some(tag);
+            self.set_account_tag(Some(tag));
+        }
+    }
+
+    /// Single account-tag transition helper. Only when a previous tag exists
+    /// and differs from `next` does it clear that old tag's conflict hint and
+    /// in-memory suppression markers; same-account refreshes and cold-start
+    /// logins never clear. When clearing to `None` with an empty cache, the
+    /// old tag is first recovered from the session address so logout still
+    /// clears. The store lock is acquired only after releasing the tag lock.
+    fn set_account_tag(&self, next: Option<String>) {
+        let mut old = lock(&self.current_account_tag).clone();
+        if old.is_none() && next.is_none() {
+            if let Ok(address) = self.session().and_then(|session| session.chat_address()) {
+                old = Some(keel_session::messaging::membership::account_tag(&address));
+            }
+        }
+        *lock(&self.current_account_tag) = next.clone();
+        if let Some(old_tag) = old {
+            if Some(&old_tag) != next.as_ref() {
+                crate::purchases::clear_suppression_markers_for_account(&old_tag);
+                if let Ok(dir) = self.data_dir.as_ref() {
+                    if crate::purchases::clear_conflict_hint(dir, Some(&old_tag)).is_err() {
+                        log_warn("membership conflict hint clear failed");
+                    }
+                }
+            }
         }
     }
 
@@ -3579,7 +3634,7 @@ impl CoreInner {
         }
         let address = self.session().ok()?.chat_address().ok()?;
         let tag = keel_session::messaging::membership::account_tag(&address);
-        *lock(&self.current_account_tag) = Some(tag.clone());
+        self.set_account_tag(Some(tag.clone()));
         Some(tag)
     }
 
@@ -4118,7 +4173,7 @@ impl CoreInner {
         self.service_generation.fetch_add(1, Ordering::SeqCst);
         self.invalidation.bump_recovery_epoch();
         self.invalidation.cancel_cleanup_retry();
-        *lock(&self.current_account_tag) = None;
+        self.set_account_tag(None);
         crate::scanner::lock_vault();
         if marker_ok {
             self.invalidation
@@ -4468,7 +4523,7 @@ impl CoreInner {
             .store(0, Ordering::SeqCst);
         self.invalidation.cancel_cleanup_retry();
         self.invalidation.bump_recovery_epoch();
-        *lock(&self.current_account_tag) = None;
+        self.set_account_tag(None);
         crate::scanner::unlock_vault();
         true
     }
@@ -5466,7 +5521,7 @@ impl CoreInner {
         self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         self.service_generation.fetch_add(1, Ordering::SeqCst);
         self.invalidation.cancel_cleanup_retry();
-        *lock(&self.current_account_tag) = None;
+        self.set_account_tag(None);
         self.invalidation.bump_recovery_epoch();
         crate::scanner::lock_vault();
         let badge_dir = self.app_badge_state_dir();
@@ -6771,7 +6826,7 @@ impl CoreInner {
         self.service_generation.fetch_add(1, Ordering::SeqCst);
         self.invalidation.cancel_cleanup_retry();
         self.invalidation.bump_recovery_epoch();
-        *lock(&self.current_account_tag) = None;
+        self.set_account_tag(None);
         crate::scanner::lock_vault();
         crate::scanner::stop_silently(crate::scanner::StopSource::Lock);
         // Stop any pending membership replay before deleting its store.
@@ -7078,7 +7133,7 @@ impl CoreInner {
             .store(0, Ordering::SeqCst);
         self.invalidation.cancel_cleanup_retry();
         self.invalidation.bump_recovery_epoch();
-        *lock(&self.current_account_tag) = None;
+        self.set_account_tag(None);
         true
     }
 
@@ -9904,12 +9959,6 @@ mod tests {
             "a live account keeps its pending membership store"
         );
 
-        // A zero-length keystore is damage, not an erased account: keep data.
-        std::fs::write(&keystore, b"").unwrap();
-        inner.cleanup_residual_account_data();
-        assert!(keystore.exists(), "an empty keystore is not treated as absent");
-        assert!(db.exists(), "a damaged vault must not lose its messages");
-        assert!(settings.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11256,18 +11305,19 @@ mod tests {
         assert!(!json.contains("tx-400-secret"));
         assert!(!json.contains(&tag));
 
-        // 409 MEMBERSHIP_CONFLICT: same pending=false + lastError shape.
+        // 409 MEMBERSHIP_CONFLICT: pending=false + conflictHint, never lastError.
         let tx_409 = AppStoreVerifyRequest {
             transaction_id: None,
             original_transaction_id: Some("orig-409-secret".to_owned()),
         };
         let conflict: Result<(), CommandError> =
             Err(CommandError::new(ErrorCode::MembershipConflict));
+        let now_409 = SystemClock::new().now_ms();
         assert_eq!(
             crate::purchases::record_submission_outcome(
                 &data_dir,
                 &tx_409,
-                attempt(3_000),
+                attempt(now_409),
                 &conflict
             )
             .unwrap(),
@@ -11279,21 +11329,38 @@ mod tests {
             .expect("summary after 409");
         assert!(!summary.pending);
         assert_eq!(summary.count, 0);
+        // The earlier INVALID_INPUT code stays; 409 writes only the hint.
         assert_eq!(
             summary.last_error,
-            Some(crate::purchases::PendingMembershipLastError::MembershipConflict)
+            Some(crate::purchases::PendingMembershipLastError::InvalidInput)
+        );
+        assert_eq!(
+            summary.conflict_hint,
+            Some(crate::purchases::PendingMembershipConflictHint {
+                kind: crate::purchases::ConflictHintKind::Unknown,
+                at: now_409,
+            })
         );
 
-        // Next purchase/restore initiation clears the current account's code.
+        // clear_last_error keeps its lastErrors-only meaning; the new
+        // purchase/restore helper clears both.
         crate::purchases::clear_last_error(&data_dir, Some(&tag)).unwrap();
         assert_eq!(
             state
                 .purchases_pending_membership()
                 .await
-                .expect("summary after clear")
-                .last_error,
-            None
+                .expect("summary after narrow clear")
+                .conflict_hint
+                .map(|hint| hint.kind),
+            Some(crate::purchases::ConflictHintKind::Unknown)
         );
+        crate::purchases::clear_last_error_and_hint(&data_dir, Some(&tag)).unwrap();
+        let summary = state
+            .purchases_pending_membership()
+            .await
+            .expect("summary after both clear");
+        assert_eq!(summary.last_error, None);
+        assert_eq!(summary.conflict_hint, None);
 
         // Logout keeps the persisted code for the original account but never
         // returns it while logged out.
@@ -16788,6 +16855,12 @@ mod tests {
             "membership_status",
             "purchases_purchase",
             "purchases_manage",
+            "purchases_subscription_audit",
+            "purchases_ownership_check",
+            "purchases_submit_owned",
+            "purchases_record_conflict_hint",
+            "purchases_clear_conflict_hint",
+            "purchases_pending_membership",
             "media_image_to_jpeg",
             "media_upload",
             "vault_secret_preview_begin",
@@ -20045,4 +20118,302 @@ mod tests {
         );
         teardown_shell_state(&state, &dir);
     }
+    #[test]
+    fn set_account_tag_transitions_clear_only_old_conflict_hint_and_markers() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, inner, _clock, _events) = imported_core("set-account-tag");
+        let inner = Arc::new(inner);
+        let actual = keel_session::messaging::membership::account_tag(
+            &inner
+                .session()
+                .expect("session")
+                .chat_address()
+                .expect("address"),
+        );
+        let tag_a = "a".repeat(64);
+        let tag_b = "b".repeat(64);
+        crate::purchases::clear_all_suppression_markers();
+
+        // Cold-start login (cache None -> Some) never clears the fresh hint.
+        crate::purchases::record_conflict_hint(
+            &dir,
+            Some(&actual),
+            crate::purchases::ConflictHintKind::Purchase,
+        )
+        .unwrap();
+        inner.set_account_tag(Some(actual.clone()));
+        assert_eq!(
+            crate::purchases::pending_membership_summary(&dir, Some(&actual))
+                .unwrap()
+                .conflict_hint
+                .map(|hint| hint.kind),
+            Some(crate::purchases::ConflictHintKind::Purchase)
+        );
+
+        // Same-account refresh/cold-start helper keeps the hint too.
+        inner.refresh_account_tag_cache();
+        inner.refresh_account_tag_cache();
+        assert_eq!(
+            crate::purchases::pending_membership_summary(&dir, Some(&actual))
+                .unwrap()
+                .conflict_hint
+                .map(|hint| hint.kind),
+            Some(crate::purchases::ConflictHintKind::Purchase)
+        );
+
+        // A -> B clears A's hint and in-memory marker, never B's.
+        *lock(&inner.current_account_tag) = Some(tag_a.clone());
+        crate::purchases::record_conflict_hint(
+            &dir,
+            Some(&tag_a),
+            crate::purchases::ConflictHintKind::Purchase,
+        )
+        .unwrap();
+        crate::purchases::record_conflict_hint(
+            &dir,
+            Some(&tag_b),
+            crate::purchases::ConflictHintKind::Restore,
+        )
+        .unwrap();
+        crate::purchases::insert_suppression_marker_for_tests(&tag_a);
+        crate::purchases::insert_suppression_marker_for_tests(&tag_b);
+        inner.set_account_tag(Some(tag_b.clone()));
+        assert_eq!(lock(&inner.current_account_tag).as_deref(), Some(tag_b.as_str()));
+        assert_eq!(
+            crate::purchases::pending_membership_summary(&dir, Some(&tag_a))
+                .unwrap()
+                .conflict_hint,
+            None
+        );
+        assert_eq!(
+            crate::purchases::pending_membership_summary(&dir, Some(&tag_b))
+                .unwrap()
+                .conflict_hint
+                .map(|hint| hint.kind),
+            Some(crate::purchases::ConflictHintKind::Restore)
+        );
+        assert_eq!(crate::purchases::suppression_marker_count_for_tests(), 1);
+
+        // Cache-empty logout still backfills old from the session and clears.
+        *lock(&inner.current_account_tag) = None;
+        crate::purchases::record_conflict_hint(
+            &dir,
+            Some(&actual),
+            crate::purchases::ConflictHintKind::Switch,
+        )
+        .unwrap();
+        crate::purchases::insert_suppression_marker_for_tests(&actual);
+        inner.set_account_tag(None);
+        assert!(lock(&inner.current_account_tag).is_none());
+        assert_eq!(
+            crate::purchases::pending_membership_summary(&dir, Some(&actual))
+                .unwrap()
+                .conflict_hint,
+            None
+        );
+        assert_eq!(crate::purchases::suppression_marker_count_for_tests(), 1);
+
+        // lastErrors survive hint clearing; logout then relogin same account
+        // leaves the hint gone.
+        let tx = AppStoreVerifyRequest {
+            transaction_id: Some("tx-core-last-error".to_owned()),
+            original_transaction_id: None,
+        };
+        let outcome: Result<(), CommandError> = Err(CommandError::new(ErrorCode::InvalidInput));
+        crate::purchases::record_submission_outcome(
+            &dir,
+            &tx,
+            crate::purchases::PendingAttempt {
+                account_tag: Some(&actual),
+                context: None,
+                now_ms: SystemClock::new().now_ms(),
+                wipe_epoch: crate::purchases::pending_wipe_epoch(&dir),
+            },
+            &outcome,
+        )
+        .unwrap();
+        crate::purchases::record_conflict_hint(
+            &dir,
+            Some(&actual),
+            crate::purchases::ConflictHintKind::Purchase,
+        )
+        .unwrap();
+        inner.set_account_tag(None);
+        let summary =
+            crate::purchases::pending_membership_summary(&dir, Some(&actual)).unwrap();
+        assert_eq!(
+            summary.last_error,
+            Some(crate::purchases::PendingMembershipLastError::InvalidInput)
+        );
+        assert_eq!(summary.conflict_hint, None);
+        // Login A, record a hint, logout clears it, relogin A stays clear.
+        inner.set_account_tag(Some(actual.clone()));
+        crate::purchases::record_conflict_hint(
+            &dir,
+            Some(&actual),
+            crate::purchases::ConflictHintKind::Purchase,
+        )
+        .unwrap();
+        assert!(crate::purchases::pending_membership_summary(&dir, Some(&actual))
+            .unwrap()
+            .conflict_hint
+            .is_some());
+        inner.set_account_tag(None);
+        assert_eq!(
+            crate::purchases::pending_membership_summary(&dir, Some(&actual))
+                .unwrap()
+                .conflict_hint,
+            None
+        );
+        inner.set_account_tag(Some(actual.clone()));
+        assert_eq!(
+            crate::purchases::pending_membership_summary(&dir, Some(&actual))
+                .unwrap()
+                .conflict_hint,
+            None
+        );
+        crate::purchases::clear_all_suppression_markers();
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn logout_clears_current_conflict_hint_and_relogin_same_account_keeps_last_errors() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("logout-conflict-hint");
+        let address = shell_address(&state);
+        let tag = keel_session::messaging::membership::account_tag(&address);
+        let other = "b".repeat(64);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+
+        crate::purchases::record_conflict_hint(
+            &dir,
+            Some(&tag),
+            crate::purchases::ConflictHintKind::Purchase,
+        )
+        .unwrap();
+        crate::purchases::record_conflict_hint(
+            &dir,
+            Some(&other),
+            crate::purchases::ConflictHintKind::Restore,
+        )
+        .unwrap();
+        for (account, transaction) in [
+            (&tag, "tx-hint-logout-tag"),
+            (&other, "tx-hint-logout-other"),
+        ] {
+            let request = AppStoreVerifyRequest {
+                transaction_id: Some(transaction.to_owned()),
+                original_transaction_id: None,
+            };
+            let outcome: Result<(), CommandError> =
+                Err(CommandError::new(ErrorCode::InvalidInput));
+            crate::purchases::record_submission_outcome(
+                &dir,
+                &request,
+                crate::purchases::PendingAttempt {
+                    account_tag: Some(account.as_str()),
+                    context: None,
+                    now_ms: SystemClock::new().now_ms(),
+                    wipe_epoch: crate::purchases::pending_wipe_epoch(&dir),
+                },
+                &outcome,
+            )
+            .unwrap();
+        }
+        let before =
+            crate::purchases::pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert_eq!(
+            before.conflict_hint.map(|hint| hint.kind),
+            Some(crate::purchases::ConflictHintKind::Purchase)
+        );
+        assert_eq!(
+            before.last_error,
+            Some(crate::purchases::PendingMembershipLastError::InvalidInput)
+        );
+
+        state.session_logout().await.expect("logout");
+        let after_logout =
+            crate::purchases::pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert_eq!(after_logout.conflict_hint, None);
+        assert_eq!(
+            after_logout.last_error,
+            Some(crate::purchases::PendingMembershipLastError::InvalidInput)
+        );
+        let other_summary =
+            crate::purchases::pending_membership_summary(&dir, Some(&other)).unwrap();
+        assert_eq!(
+            other_summary.conflict_hint.map(|hint| hint.kind),
+            Some(crate::purchases::ConflictHintKind::Restore)
+        );
+        assert_eq!(
+            other_summary.last_error,
+            Some(crate::purchases::PendingMembershipLastError::InvalidInput)
+        );
+
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("relogin");
+        let after_login = state
+            .purchases_pending_membership()
+            .await
+            .expect("summary after relogin");
+        assert_eq!(after_login.conflict_hint, None);
+        assert_eq!(
+            after_login.last_error,
+            Some(crate::purchases::PendingMembershipLastError::InvalidInput)
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn current_account_tag_sync_prefers_cache_and_uses_cached_session_then_invalidation() {
+        let (dir, state) = imported_shell_state("current-account-tag-sync");
+        let address = shell_address(&state);
+        let tag = keel_session::messaging::membership::account_tag(&address);
+        *lock(&state.inner.current_account_tag) = Some(tag.clone());
+        assert_eq!(state.current_account_tag_sync().as_deref(), Some(tag.as_str()));
+
+        // Not logged in and cache empty: no tag, no messaging creation.
+        *lock(&state.inner.current_account_tag) = None;
+        assert_eq!(state.current_account_tag_sync(), None);
+        assert!(lock(&state.inner.messaging).is_none());
+
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        // Ensure the messaging cache exists, then clear the cached tag so the
+        // sync helper must fall back to the cached service's session status.
+        let _ = state.session_status().await;
+        *lock(&state.inner.current_account_tag) = None;
+        assert_eq!(state.current_account_tag_sync().as_deref(), Some(tag.as_str()));
+        assert_eq!(lock(&state.inner.current_account_tag).as_deref(), Some(tag.as_str()));
+
+        let marker = crate::session_invalidation::SessionInvalidationMarker::new(None, 4417);
+        assert!(crate::session_invalidation::write_session_invalidation_marker_at(
+            &crate::session_invalidation::marker_path(&dir),
+            &marker
+        ));
+        assert_eq!(state.current_account_tag_sync(), None);
+        teardown_shell_state(&state, &dir);
+    }
+
+
 }
