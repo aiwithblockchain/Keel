@@ -97,6 +97,8 @@ mod phpicker;
 #[cfg(not(target_os = "ios"))]
 mod stub;
 
+mod library;
+
 #[cfg(target_os = "ios")]
 use ios as imp;
 #[cfg(not(target_os = "ios"))]
@@ -223,12 +225,17 @@ pub(crate) const MEDIA_ROOT_DIR: &str = "media-tmp";
 const SHELL_DIR: &str = "shell";
 const DRAFTS_DIR: &str = "drafts";
 const RECEIVED_DIR: &str = "received";
+const LIBRARY_DIR: &str = "library";
+const LIBRARY_THUMBS_DIR: &str = "thumbs";
+const LIBRARY_PREVIEWS_DIR: &str = "previews";
 
 /// Thumbnail long edge handed to the chat list.
 pub(crate) const PREVIEW_MAX_EDGE: u32 = 320;
 /// Outgoing JPEG long edge and quality (Android parity).
 pub(crate) const JPEG_MAX_EDGE: u32 = 1600;
 pub(crate) const JPEG_QUALITY: f64 = 0.8;
+/// The picker's "Original" toggle keeps full resolution at this quality.
+pub(crate) const ORIGINAL_JPEG_QUALITY: f64 = 0.95;
 /// Hard recorder limit; the UI's own timer is only a display concern.
 pub(crate) const MAX_RECORD_MS: u64 = 60_000;
 /// Shared plaintext limit for one media object, matching the kernel's
@@ -245,6 +252,36 @@ pub struct PickedImage {
     /// Display filename from the picker (C-17); metadata only, never a path
     /// component, log field or upload field.
     pub filename: Option<String>,
+}
+
+/// One device album for the in-app photo picker; `count` is the image count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryAlbum {
+    pub id: String,
+    pub name: String,
+    pub count: u32,
+}
+
+impl LibraryAlbum {
+    pub fn into_tuple(self) -> (String, String, u32) {
+        (self.id, self.name, self.count)
+    }
+}
+
+/// One library image in the picker grid; `thumb_path` is a cached JPEG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryItem {
+    pub id: String,
+    pub thumb_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub taken_at: u64,
+}
+
+impl LibraryItem {
+    pub fn into_tuple(self) -> (String, String, u32, u32, u64) {
+        (self.id, self.thumb_path, self.width, self.height, self.taken_at)
+    }
 }
 
 impl PickedImage {
@@ -356,10 +393,35 @@ pub(crate) fn received_dir(data_dir: &Path) -> PathBuf {
     shell_root(data_dir).join(RECEIVED_DIR)
 }
 
+/// Regenerable picker caches: grid thumbnails and preview-screen copies.
+/// Cleared on lock/logout/exit like the received display cache.
+pub(crate) fn library_thumbs_dir(data_dir: &Path) -> PathBuf {
+    shell_root(data_dir).join(LIBRARY_DIR).join(LIBRARY_THUMBS_DIR)
+}
+
+pub(crate) fn library_previews_dir(data_dir: &Path) -> PathBuf {
+    shell_root(data_dir).join(LIBRARY_DIR).join(LIBRARY_PREVIEWS_DIR)
+}
+
+/// Stable short key for a library asset id; used only in cache file names.
+pub(crate) fn library_key(id: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// Creates the shell media dirs. On iOS they inherit the `secure` directory's
 /// `NSFileProtectionComplete`; each file is additionally tagged on creation.
 pub(crate) fn ensure_dirs(data_dir: &Path) -> Result<(), CommandError> {
-    for dir in [drafts_dir(data_dir), received_dir(data_dir)] {
+    for dir in [
+        drafts_dir(data_dir),
+        received_dir(data_dir),
+        library_thumbs_dir(data_dir),
+        library_previews_dir(data_dir),
+    ] {
         std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
     }
     Ok(())
@@ -443,14 +505,63 @@ pub fn pick_images(
     imp::pick_images(data_dir, gate)
 }
 
+/// Device albums for the in-app picker; first use may prompt for access.
+pub fn library_albums(
+    data_dir: &Path,
+    gate: &StorageGate,
+) -> Result<Vec<LibraryAlbum>, CommandError> {
+    ensure_dirs(data_dir)?;
+    library::albums(data_dir, gate)
+}
+
+/// One page of library photos, newest first. `album_id` "" means all recent
+/// photos. Returns `(items, total, has_more)`.
+pub fn library_list(
+    data_dir: &Path,
+    gate: &StorageGate,
+    album_id: &str,
+    offset: u32,
+    limit: u32,
+) -> Result<(Vec<LibraryItem>, u32, bool), CommandError> {
+    ensure_dirs(data_dir)?;
+    let limit = limit.clamp(1, 200);
+    library::list(data_dir, gate, album_id, offset, limit)
+}
+
+/// Cached larger preview path for the picker preview screen.
+pub fn library_preview(
+    data_dir: &Path,
+    gate: &StorageGate,
+    id: &str,
+) -> Result<String, CommandError> {
+    ensure_dirs(data_dir)?;
+    library::preview(data_dir, gate, id)
+}
+
+/// Copies the selected library items into drafts in selection order.
+pub fn library_import(
+    data_dir: &Path,
+    gate: &StorageGate,
+    ids: &[String],
+) -> Result<(Vec<PickedImage>, u32), CommandError> {
+    ensure_dirs(data_dir)?;
+    library::import(data_dir, gate, ids)
+}
+
 pub fn image_to_jpeg(
     data_dir: &Path,
     gate: &StorageGate,
     path: &str,
+    original: bool,
 ) -> Result<ImageFile, CommandError> {
     ensure_dirs(data_dir)?;
     let source = checked_draft_path(data_dir, path)?;
-    let file = imp::image_to_jpeg(data_dir, gate, &source, JPEG_MAX_EDGE, JPEG_QUALITY)?;
+    let (max_edge, quality) = if original {
+        (None, ORIGINAL_JPEG_QUALITY)
+    } else {
+        (Some(JPEG_MAX_EDGE), JPEG_QUALITY)
+    };
+    let file = imp::image_to_jpeg(data_dir, gate, &source, max_edge, quality)?;
     if file.size_bytes > MAX_PLAINTEXT_BYTES {
         let _ = std::fs::remove_file(&file.path);
         return Err(error::media_too_large());
@@ -489,14 +600,19 @@ pub fn cleanup_temp(data_dir: &Path) -> Result<u32, CommandError> {
 pub fn cleanup_received(data_dir: &Path) -> Result<u32, CommandError> {
     // A recorder still running would write a draft after logout.
     let _ = imp::record_cancel();
-    remove_files(&received_dir(data_dir))
+    Ok(remove_files(&received_dir(data_dir))?
+        + remove_files(&library_thumbs_dir(data_dir))?
+        + remove_files(&library_previews_dir(data_dir))?)
 }
 
 /// Deletes drafts and received display copies; lock/fail-closed/startup/exit
 /// only.
 pub fn cleanup_all(data_dir: &Path) -> Result<u32, CommandError> {
     let _ = imp::record_cancel();
-    Ok(remove_files(&drafts_dir(data_dir))? + remove_files(&received_dir(data_dir))?)
+    Ok(remove_files(&drafts_dir(data_dir))?
+        + remove_files(&received_dir(data_dir))?
+        + remove_files(&library_thumbs_dir(data_dir))?
+        + remove_files(&library_previews_dir(data_dir))?)
 }
 
 /// Best-effort cleanup for lock/fail-closed/startup/exit paths where an error
@@ -876,6 +992,33 @@ mod tests {
             "the view cache goes"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_clears_library_picker_caches() {
+        let root = temp_root("library-cache");
+        ensure_dirs(&root).unwrap();
+        std::fs::write(library_thumbs_dir(&root).join("thumb-a.jpg"), b"t").unwrap();
+        std::fs::write(library_previews_dir(&root).join("preview-a.jpg"), b"p").unwrap();
+        assert_eq!(cleanup_received(&root).unwrap(), 2);
+        assert!(file_names(&library_thumbs_dir(&root)).is_empty());
+        assert!(file_names(&library_previews_dir(&root)).is_empty());
+
+        std::fs::write(library_thumbs_dir(&root).join("thumb-b.jpg"), b"t").unwrap();
+        std::fs::write(library_previews_dir(&root).join("preview-b.jpg"), b"p").unwrap();
+        assert_eq!(cleanup_all(&root).unwrap(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn library_keys_are_stable_hex_and_avoid_raw_ids() {
+        let key = library_key("L0/001,asset-id");
+        assert_eq!(key, "fac6d3311ce4a379");
+        assert_eq!(key.len(), 16);
+        assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(key, library_key("L0/001,asset-id"));
+        assert_ne!(key, library_key("L0/001,asset-id-2"));
+        assert!(!key.contains('/'));
     }
 
     #[test]
@@ -1260,6 +1403,7 @@ mod tests {
     fn every_shell_draft_writer_goes_through_the_fenced_helpers() {
         let ios = include_str!("ios.rs");
         let phpicker = include_str!("phpicker.rs");
+        let library = include_str!("library.rs");
         assert_eq!(
             ios.matches("adopt_staged(").count(),
             4,
@@ -1273,6 +1417,9 @@ mod tests {
             ("ios.rs", ios, "fn build_recorder(", "capture_storage_epoch("),
             ("ios.rs", ios, "fn record_stop(", "check_recording_epoch("),
             ("phpicker.rs", phpicker, "fn stage_file(", "adopt_staged("),
+            ("library.rs", library, "fn ensure_thumbnail(", "adopt_staged("),
+            ("library.rs", library, "fn stage_picked(", "adopt_staged("),
+            ("library.rs", library, "fn preview(", "adopt_staged("),
         ] {
             let body = function_body(source, signature);
             assert!(
@@ -1280,7 +1427,11 @@ mod tests {
                 "{file} {signature} no longer calls {helper}: the writer left the fence"
             );
         }
-        for (name, source) in [("ios.rs", ios), ("phpicker.rs", phpicker)] {
+        for (name, source) in [
+            ("ios.rs", ios),
+            ("phpicker.rs", phpicker),
+            ("library.rs", library),
+        ] {
             assert!(
                 !source.contains("std::fs::write(&target"),
                 "{name} writes a draft target outside the fence"
@@ -1376,7 +1527,12 @@ mod tests {
     fn shell_draft_writes_never_target_a_committed_path() {
         let ios = include_str!("ios.rs");
         let phpicker = include_str!("phpicker.rs");
-        for (name, source) in [("ios.rs", ios), ("phpicker.rs", phpicker)] {
+        let library = include_str!("library.rs");
+        for (name, source) in [
+            ("ios.rs", ios),
+            ("phpicker.rs", phpicker),
+            ("library.rs", library),
+        ] {
             let writes = source.matches("std::fs::write(").count();
             assert_eq!(
                 writes,

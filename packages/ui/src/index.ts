@@ -6,6 +6,9 @@ export { MediaProvider, useMedia } from "./MediaProvider.tsx";
 export type {
   ConvertedImage,
   DownloadedMedia,
+  LibraryAlbum,
+  LibraryPhoto,
+  LibraryPhotoPage,
   LocalImageBubble,
   LocalVoiceBubble,
   MediaAdapter,

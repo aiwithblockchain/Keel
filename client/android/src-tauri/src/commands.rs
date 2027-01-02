@@ -361,9 +361,54 @@ pub async fn media_pick_images(
 pub async fn media_image_to_jpeg(
     state: State<'_, CoreState>,
     path: String,
+    original: Option<bool>,
 ) -> Result<(String, String, u32, u32, u64), CommandError> {
     guard_not_invalidated(&state)?;
-    state.media_image_to_jpeg(path).await
+    state.media_image_to_jpeg(path, original.unwrap_or(false)).await
+}
+
+/// (id, name, image count) of each device album for the in-app picker.
+#[tauri::command]
+pub async fn media_library_albums(
+    state: State<'_, CoreState>,
+) -> Result<Vec<(String, String, u32)>, CommandError> {
+    guard_not_invalidated(&state)?;
+    state.media_library_albums().await
+}
+
+/// (items, total, has_more) for one page of the picker grid; each item is
+/// (id, thumb_path, width, height, taken_at). `album_id` "" lists all recent
+/// photos.
+#[tauri::command]
+pub async fn media_library_list(
+    state: State<'_, CoreState>,
+    album_id: String,
+    offset: u32,
+    limit: u32,
+) -> Result<(Vec<(String, String, u32, u32, u64)>, u32, bool), CommandError> {
+    guard_not_invalidated(&state)?;
+    state.media_library_list(album_id, offset, limit).await
+}
+
+/// Cached larger JPEG preview path for one library item.
+#[tauri::command]
+pub async fn media_library_preview(
+    state: State<'_, CoreState>,
+    id: String,
+) -> Result<String, CommandError> {
+    guard_not_invalidated(&state)?;
+    state.media_library_preview(id).await
+}
+
+/// Copies the selected library items into drafts in selection order: ordered
+/// picks plus the count that could not be read.
+#[tauri::command]
+pub async fn media_library_import(
+    state: State<'_, CoreState>,
+    ids: Vec<String>,
+) -> Result<(Vec<crate::media::PickedMediaTuple>, u32), CommandError> {
+    guard_not_invalidated(&state)?;
+    state.media_library_import(ids).await
 }
 
 #[tauri::command]

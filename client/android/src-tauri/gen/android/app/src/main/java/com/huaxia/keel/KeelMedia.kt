@@ -52,12 +52,24 @@ object KeelMedia {
     private const val SHELL_DIR = "shell"
     private const val DRAFTS_DIR = "drafts"
     private const val RECEIVED_DIR = "received"
+    private const val LIBRARY_DIR = "library"
+    private const val LIBRARY_THUMBS_DIR = "thumbs"
+    private const val LIBRARY_PREVIEWS_DIR = "previews"
     private const val PICK_TIMEOUT_MS = 180_000L
     private const val MAX_PICK_IMAGES = 9
     private const val MAX_RECORD_MS = 60_000
     private const val PREVIEW_MAX_EDGE = 320
     private const val JPEG_MAX_EDGE = 1600
     private const val JPEG_QUALITY = 80
+    private const val ORIGINAL_JPEG_QUALITY = 95
+    private const val THUMB_EDGE = 360
+    private const val THUMB_QUALITY = 80
+    private const val LIBRARY_PREVIEW_EDGE = 1280
+    private const val LIBRARY_PREVIEW_QUALITY = 85
+    private const val MAX_LIBRARY_PAGE = 200
+
+    private val imagesUri: Uri =
+        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
 
     private val recordingLock = Any()
 
@@ -111,6 +123,14 @@ object KeelMedia {
 
     private fun receivedDir(context: Context): File =
         File(shellDir(context), RECEIVED_DIR).apply { mkdirs() }
+
+    // Regenerable picker caches: grid thumbnails and preview-screen copies.
+    // Cleared on lock/logout/exit together with the received display cache.
+    private fun libraryThumbsDir(context: Context): File =
+        File(File(shellDir(context), LIBRARY_DIR), LIBRARY_THUMBS_DIR).apply { mkdirs() }
+
+    private fun libraryPreviewsDir(context: Context): File =
+        File(File(shellDir(context), LIBRARY_DIR), LIBRARY_PREVIEWS_DIR).apply { mkdirs() }
 
     private fun join(vararg fields: String): String = fields.joinToString(SEP.toString())
 
@@ -433,10 +453,261 @@ object KeelMedia {
         }
     }
 
+    // ---- in-app photo library --------------------------------------------
+
+    /**
+     * Device albums for the in-app picker: `OK<SEP>count<SEP>[id<SEP>name<SEP>count]*`,
+     * sorted by name. The first call prompts for read access; a refusal answers
+     * `FORBIDDEN`, a busy prompt slot `BUSY`.
+     */
+    @JvmStatic
+    fun mediaLibraryAlbums(context: Context): String {
+        when (val permission = ensureLibraryPermission(context)) {
+            "GRANTED" -> {}
+            "DENIED" -> return "FORBIDDEN"
+            "BUSY" -> return "BUSY"
+            else -> return "ERROR"
+        }
+        return try {
+            val albums = queryAlbums(context)
+            val fields = ArrayList<String>(2 + albums.size * 3)
+            fields.add("OK")
+            fields.add(albums.size.toString())
+            for (album in albums) {
+                fields.add(album.id)
+                fields.add(album.name)
+                fields.add(album.count.toString())
+            }
+            fields.joinToString(SEP.toString())
+        } catch (_: Throwable) {
+            "ERROR"
+        }
+    }
+
+    /**
+     * One page of the picker grid, newest first: `OK<SEP>total<SEP>count` followed
+     * by `id<SEP>thumbPath<SEP>width<SEP>height<SEP>takenAtSeconds` per item.
+     * `albumId` "" lists all recent photos; otherwise it is a bucket id. Missing
+     * thumbnails answer an empty path so one unreadable image never fails the
+     * page.
+     */
+    @JvmStatic
+    fun mediaLibraryList(context: Context, albumId: String, offset: Int, limit: Int): String {
+        when (val permission = ensureLibraryPermission(context)) {
+            "GRANTED" -> {}
+            "DENIED" -> return "FORBIDDEN"
+            "BUSY" -> return "BUSY"
+            else -> return "ERROR"
+        }
+        val selection: String?
+        val selectionArgs: Array<String>?
+        if (albumId.isEmpty()) {
+            selection = null
+            selectionArgs = null
+        } else {
+            val bucket = albumId.toLongOrNull() ?: return "INVALID"
+            selection = MediaStore.Images.Media.BUCKET_ID + " = ?"
+            selectionArgs = arrayOf(bucket.toString())
+        }
+        val boundedOffset = offset.coerceAtLeast(0)
+        val boundedLimit = limit.coerceIn(1, MAX_LIBRARY_PAGE)
+        return try {
+            val total = countImages(context, selection, selectionArgs)
+            val rows = queryPage(context, selection, selectionArgs, boundedOffset, boundedLimit)
+            val fields = ArrayList<String>(3 + rows.size * 5)
+            fields.add("OK")
+            fields.add(total.toString())
+            fields.add(rows.size.toString())
+            for (row in rows) {
+                val thumb = ensureThumb(context, row.id)
+                fields.add(row.id)
+                fields.add(thumb)
+                fields.add(row.width.toString())
+                fields.add(row.height.toString())
+                fields.add((row.takenAtMs / 1000L).toString())
+            }
+            fields.joinToString(SEP.toString())
+        } catch (_: Throwable) {
+            "ERROR"
+        }
+    }
+
+    /** Cached larger JPEG preview for the picker preview screen: `OK<SEP>path`. */
+    @JvmStatic
+    fun mediaLibraryPreview(context: Context, id: String): String {
+        when (val permission = ensureLibraryPermission(context)) {
+            "GRANTED" -> {}
+            "DENIED" -> return "FORBIDDEN"
+            "BUSY" -> return "BUSY"
+            else -> return "ERROR"
+        }
+        if (id.isEmpty() || !id.all { it.isDigit() }) return "INVALID"
+        val target = File(libraryPreviewsDir(context), "preview-${libraryKey(id)}.jpg")
+        if (target.isFile && target.length() > 0L) return join("OK", target.absolutePath)
+        val bitmap = try {
+            decodeUriScaled(context, Uri.withAppendedPath(imagesUri, id), LIBRARY_PREVIEW_EDGE)
+        } catch (_: Throwable) {
+            null
+        } ?: return "ERROR"
+        val written = try {
+            writeBitmapJpeg(bitmap, target, LIBRARY_PREVIEW_QUALITY)
+        } finally {
+            bitmap.recycle()
+        }
+        if (!written) {
+            target.delete()
+            return "ERROR"
+        }
+        return join("OK", target.absolutePath)
+    }
+
+    private class LibraryRow(
+        val id: String,
+        val width: Int,
+        val height: Int,
+        val takenAtMs: Long,
+    )
+
+    private class AlbumRow(val id: String, val name: String, val count: Int)
+
+    private fun queryAlbums(context: Context): List<AlbumRow> {
+        val projection = arrayOf(
+            MediaStore.Images.Media.BUCKET_ID,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+        )
+        val counts = LinkedHashMap<String, Pair<String, Int>>()
+        context.contentResolver
+            .query(imagesUri, projection, null, null, null)
+            ?.use { cursor ->
+                val idIndex = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
+                val nameIndex = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                if (idIndex < 0 || nameIndex < 0) return@use
+                while (cursor.moveToNext()) {
+                    if (cursor.isNull(idIndex)) continue
+                    val id = cursor.getLong(idIndex).toString()
+                    val name = cleanAlbumName(cursor.getString(nameIndex)) ?: continue
+                    val existing = counts[id]
+                    counts[id] = if (existing == null) {
+                        name to 1
+                    } else {
+                        existing.first to existing.second + 1
+                    }
+                }
+            }
+        return counts.map { (id, value) -> AlbumRow(id, value.first, value.second) }
+            .sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
+    }
+
+    private fun cleanAlbumName(raw: String?): String? {
+        val cleaned = raw
+            ?.map { if (it == SEP[0] || it.isISOControl()) ' ' else it }
+            ?.joinToString("")
+            ?.trim()
+        return if (cleaned.isNullOrEmpty()) null else cleaned
+    }
+
+    private fun countImages(
+        context: Context,
+        selection: String?,
+        selectionArgs: Array<String>?,
+    ): Int {
+        val projection = arrayOf(MediaStore.Images.Media._ID)
+        context.contentResolver
+            .query(imagesUri, projection, selection, selectionArgs, null)
+            ?.use { cursor -> return cursor.count }
+        return 0
+    }
+
+    private fun queryPage(
+        context: Context,
+        selection: String?,
+        selectionArgs: Array<String>?,
+        offset: Int,
+        limit: Int,
+    ): List<LibraryRow> {
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.DATE_ADDED,
+        )
+        val order = listOf(
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media._ID,
+        ).joinToString(", ") { "$it DESC" } + " LIMIT $limit OFFSET $offset"
+        val rows = ArrayList<LibraryRow>()
+        context.contentResolver
+            .query(imagesUri, projection, selection, selectionArgs, order)
+            ?.use { cursor ->
+                val idIndex = cursor.getColumnIndex(MediaStore.Images.Media._ID)
+                val widthIndex = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
+                val heightIndex = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
+                val takenIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+                val addedIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                if (idIndex < 0) return@use
+                while (cursor.moveToNext()) {
+                    if (cursor.isNull(idIndex)) continue
+                    val id = cursor.getLong(idIndex).toString()
+                    val width = if (widthIndex >= 0 && !cursor.isNull(widthIndex)) cursor.getInt(widthIndex) else 0
+                    val height = if (heightIndex >= 0 && !cursor.isNull(heightIndex)) cursor.getInt(heightIndex) else 0
+                    val taken = if (takenIndex >= 0 && !cursor.isNull(takenIndex)) cursor.getLong(takenIndex) else 0L
+                    val added = if (addedIndex >= 0 && !cursor.isNull(addedIndex)) cursor.getLong(addedIndex) * 1000L else 0L
+                    rows.add(LibraryRow(id, width.coerceAtLeast(0), height.coerceAtLeast(0), if (taken > 0L) taken else added))
+                }
+            }
+        return rows
+    }
+
+    private fun ensureThumb(context: Context, id: String): String {
+        val target = File(libraryThumbsDir(context), "thumb-${libraryKey(id)}.jpg")
+        if (target.isFile && target.length() > 0L) return target.absolutePath
+        val bitmap = try {
+            decodeUriScaled(context, Uri.withAppendedPath(imagesUri, id), THUMB_EDGE)
+        } catch (_: Throwable) {
+            null
+        } ?: return ""
+        val written = try {
+            writeBitmapJpeg(bitmap, target, THUMB_QUALITY)
+        } finally {
+            bitmap.recycle()
+        }
+        if (!written) {
+            target.delete()
+            return ""
+        }
+        return target.absolutePath
+    }
+
+    /** "GRANTED", "DENIED", or "BUSY" when a prompt could not run. */
+    private fun ensureLibraryPermission(context: Context): String {
+        val activity = KeelPlatform.activity() ?: return "ERROR"
+        if (hasLibraryAccess(activity)) return "GRANTED"
+        val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        // A busy slot or a prompt that never ran is not a denial: BUSY maps to
+        // CONFLICT, never to FORBIDDEN.
+        return when (KeelPlatform.promptPermission(activity, name)) {
+            true -> "GRANTED"
+            false -> if (hasLibraryAccess(activity)) "GRANTED" else "DENIED"
+            null -> "BUSY"
+        }
+    }
+
+    private fun hasLibraryAccess(activity: Activity): Boolean {
+        return hasLibraryAccess(Build.VERSION.SDK_INT) { permission ->
+            activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
     // ---- image conversion ------------------------------------------------
 
     @JvmStatic
-    fun mediaImageToJpeg(context: Context, path: String, staged: String): String {
+    fun mediaImageToJpeg(context: Context, path: String, staged: String, original: Boolean): String {
         val source = try {
             File(path).canonicalFile
         } catch (_: Throwable) {
@@ -451,7 +722,9 @@ object KeelMedia {
         // caller-supplied path must not reach arbitrary storage.
         if (!source.isFile || !source.canonicalPath.startsWith(root)) return "INVALID"
         val target = File(staged)
-        if (!writeScaledJpeg(source, target, JPEG_MAX_EDGE)) {
+        val maxEdge = if (original) Int.MAX_VALUE else JPEG_MAX_EDGE
+        val quality = if (original) ORIGINAL_JPEG_QUALITY else JPEG_QUALITY
+        if (!writeScaledJpeg(source, target, maxEdge, quality)) {
             return "FORMAT"
         }
         val size = dimensions(target) ?: return "FORMAT"
@@ -463,7 +736,12 @@ object KeelMedia {
         )
     }
 
-    private fun writeScaledJpeg(source: File, target: File, maxEdge: Int): Boolean {
+    private fun writeScaledJpeg(
+        source: File,
+        target: File,
+        maxEdge: Int,
+        quality: Int = JPEG_QUALITY,
+    ): Boolean {
         // BitmapFactory can throw on malformed input or OOM; the caller decides
         // whether the source file is deleted.
         val bitmap = try {
@@ -471,6 +749,14 @@ object KeelMedia {
         } catch (_: Throwable) {
             null
         } ?: return false
+        return try {
+            writeBitmapJpeg(bitmap, target, quality)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun writeBitmapJpeg(bitmap: Bitmap, target: File, quality: Int): Boolean {
         return try {
             // JPEG has no alpha channel; a transparent pixel must become white.
             val flattened = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
@@ -480,7 +766,7 @@ object KeelMedia {
             }
             val written = try {
                 FileOutputStream(target).use { out ->
-                    flattened.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                    flattened.compress(Bitmap.CompressFormat.JPEG, quality, out)
                 }
             } catch (_: Throwable) {
                 false
@@ -489,8 +775,6 @@ object KeelMedia {
             written
         } catch (_: Throwable) {
             false
-        } finally {
-            bitmap.recycle()
         }
     }
 
@@ -502,28 +786,64 @@ object KeelMedia {
             inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        var bitmap = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
-        val rotation = exifOrientation(file)
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
+        return rotateAndScale(bitmap, exifOrientation(file), maxEdge)
+    }
+
+    private fun decodeUriScaled(context: Context, uri: Uri, maxEdge: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bitmap = context.contentResolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, options)
+        } ?: return null
+        return rotateAndScale(bitmap, uriExifOrientation(context, uri), maxEdge)
+    }
+
+    private fun rotateAndScale(bitmap: Bitmap, rotation: Int, maxEdge: Int): Bitmap {
+        var result = bitmap
         if (rotation != 0) {
             val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
             val rotated =
-                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-            if (rotated != bitmap) bitmap.recycle()
-            bitmap = rotated
+                Bitmap.createBitmap(result, 0, 0, result.width, result.height, matrix, true)
+            if (rotated != result) result.recycle()
+            result = rotated
         }
-        val longEdge = max(bitmap.width, bitmap.height)
+        val longEdge = max(result.width, result.height)
         if (longEdge > maxEdge && longEdge > 0) {
             val scale = maxEdge.toFloat() / longEdge
             val scaled = Bitmap.createScaledBitmap(
-                bitmap,
-                max(1, (bitmap.width * scale).roundToInt()),
-                max(1, (bitmap.height * scale).roundToInt()),
+                result,
+                max(1, (result.width * scale).roundToInt()),
+                max(1, (result.height * scale).roundToInt()),
                 true,
             )
-            if (scaled != bitmap) bitmap.recycle()
-            bitmap = scaled
+            if (scaled != result) result.recycle()
+            result = scaled
         }
-        return bitmap
+        return result
+    }
+
+    private fun uriExifOrientation(context: Context, uri: Uri): Int {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val exif = ExifInterface(input)
+                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+            } ?: 0
+        } catch (_: Throwable) {
+            0
+        }
     }
 
     private fun sampleSize(width: Int, height: Int, maxEdge: Int): Int {
@@ -734,19 +1054,25 @@ object KeelMedia {
         val removed =
             removeFiles(tempDir(context)) +
                 removeFiles(receivedDir(context)) +
+                removeFiles(libraryThumbsDir(context)) +
+                removeFiles(libraryPreviewsDir(context)) +
                 removeFiles(cameraStagingDir(context))
         return join("OK", removed.toString())
     }
 
     /**
-     * Explicit logout: received display copies and camera placeholders. Drafts
-     * belong to the next session and are cleared only by lock/exit/startup.
+     * Explicit logout: received display copies, picker caches and camera
+     * placeholders. Drafts belong to the next session and are cleared only by
+     * lock/exit/startup.
      */
     @JvmStatic
     fun mediaCleanupReceived(context: Context): String {
         mediaRecordCancel()
         val removed =
-            removeFiles(receivedDir(context)) + removeFiles(cameraStagingDir(context))
+            removeFiles(receivedDir(context)) +
+                removeFiles(libraryThumbsDir(context)) +
+                removeFiles(libraryPreviewsDir(context)) +
+                removeFiles(cameraStagingDir(context))
         return join("OK", removed.toString())
     }
 
@@ -814,4 +1140,29 @@ internal fun cameraPickResult(
     state.startsWith("granted") -> capture()
     state == PERMISSION_PROMPT_TIMED_OUT_RAW || state == PERMISSION_PROMPT_UNKNOWN_RAW -> "BUSY"
     else -> "FORBIDDEN"
+}
+
+/**
+ * Whether the app can read the photo library. API 33+ uses READ_MEDIA_IMAGES;
+ * API 34+ partial access ("Select photos") grants only
+ * READ_MEDIA_VISUAL_USER_SELECTED while MediaStore returns the chosen subset.
+ * API 30–32 use READ_EXTERNAL_STORAGE.
+ */
+internal fun hasLibraryAccess(sdkInt: Int, granted: (String) -> Boolean): Boolean =
+    if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+        granted(Manifest.permission.READ_MEDIA_IMAGES) ||
+            (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
+    } else {
+        granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+/** FNV-1a 64-bit hex key for library cache file names; never the raw media id. */
+internal fun libraryKey(id: String): String {
+    var hash: Long = 0xcbf29ce484222325UL.toLong()
+    for (byte in id.toByteArray(Charsets.UTF_8)) {
+        hash = hash xor (byte.toLong() and 0xFFL)
+        hash *= 0x00000100000001B3L
+    }
+    return String.format("%016x", hash)
 }

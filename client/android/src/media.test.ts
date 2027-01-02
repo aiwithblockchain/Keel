@@ -8,6 +8,11 @@ import type { MediaSendOptions } from "@keel/ui";
 import {
   buildMediaUploadRequest,
   buildMessageAttachment,
+  imageToJpeg,
+  libraryAlbums,
+  libraryImport,
+  libraryPhotos,
+  libraryPreview,
   parsePickedImageTuple,
   pickImage,
   pickImages,
@@ -534,4 +539,75 @@ test("sendMediaMessage does not call onUploaded when upload fails", async () => 
       assert.deepEqual(calls, ["media_upload"]);
     },
   );
+});
+
+test("library commands decode shell tuples and pass original through", async () => {
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  await withTauriInvoke(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      switch (cmd) {
+        case "media_library_albums":
+          return [
+            ["-1", "Camera", 9],
+            ["42", "Screenshots", 5],
+          ];
+        case "media_library_list":
+          return [
+            [["7", "/tmp/thumb-7.jpg", 4032, 3024, 1700000000]],
+            61,
+            false,
+          ];
+        case "media_library_preview":
+          return "/tmp/preview-7.jpg";
+        case "media_library_import":
+          return [
+            [["/tmp/import-1.jpg", "/tmp/preview-1.jpg", "image/jpeg", 10, 20, "a.jpg"]],
+            1,
+          ];
+        case "media_image_to_jpeg":
+          return ["/tmp/send-1.jpg", "image/jpeg", 1200, 900, 5000];
+        default:
+          throw new Error(`unexpected command ${cmd}`);
+      }
+    },
+    async () => {
+      assert.deepEqual(await libraryAlbums(), [
+        { id: "-1", name: "Camera", count: 9 },
+        { id: "42", name: "Screenshots", count: 5 },
+      ]);
+      assert.deepEqual(await libraryPhotos("", 60, 60), {
+        items: [
+          {
+            id: "7",
+            thumbPath: "/tmp/thumb-7.jpg",
+            width: 4032,
+            height: 3024,
+            takenAt: 1700000000,
+          },
+        ],
+        total: 61,
+        hasMore: false,
+      });
+      assert.equal(await libraryPreview("7"), "/tmp/preview-7.jpg");
+      const imported = await libraryImport(["7", "8"]);
+      assert.equal(imported.failed, 1);
+      assert.equal(imported.picks[0].filename, "a.jpg");
+      await imageToJpeg("/tmp/import-1.jpg", { original: true });
+      await imageToJpeg("/tmp/import-1.jpg");
+    },
+  );
+  const listCall = calls.find((call) => call.cmd === "media_library_list");
+  assert.deepEqual(listCall?.args, { albumId: "", offset: 60, limit: 60 });
+  const importCall = calls.find((call) => call.cmd === "media_library_import");
+  assert.deepEqual(importCall?.args, { ids: ["7", "8"] });
+  const jpegCalls = calls.filter((call) => call.cmd === "media_image_to_jpeg");
+  assert.deepEqual(jpegCalls[0]?.args, {
+    path: "/tmp/import-1.jpg",
+    original: true,
+  });
+  assert.deepEqual(jpegCalls[1]?.args, {
+    path: "/tmp/import-1.jpg",
+    original: false,
+  });
 });

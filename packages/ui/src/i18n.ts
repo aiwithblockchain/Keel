@@ -478,6 +478,27 @@ export interface Strings {
     busy: string;
   };
 
+  /** In-app photo picker ("Recents" sheet). */
+  photoPicker: {
+    recents: string;
+    albums: string;
+    switchAlbumAria: string;
+    expandAria: string;
+    viewPhotoAria: string;
+    preview: string;
+    original: string;
+    send: string;
+    sending: string;
+    loading: string;
+    empty: string;
+    loadFailed: string;
+    forbiddenTitle: string;
+    forbiddenBody: string;
+    selectAria: string;
+    deselectAria: string;
+    previewPosition: (current: number, total: number) => string;
+  };
+
   requests: {
     title: string;
     loading: string;
@@ -1528,6 +1549,26 @@ const en: Strings = {
       max: "Up to 9 images per send",
     },
     busy: "Media is temporarily unavailable. Try again in a moment.",
+  },
+  photoPicker: {
+    recents: "Recents",
+    albums: "Albums",
+    switchAlbumAria: "Switch album",
+    expandAria: "Full screen",
+    viewPhotoAria: "View photo",
+    preview: "Preview",
+    original: "Original",
+    send: "Send",
+    sending: "Sending…",
+    loading: "Loading photos…",
+    empty: "No photos",
+    loadFailed: "Couldn't load photos",
+    forbiddenTitle: "Photo access needed",
+    forbiddenBody:
+      "Allow Keel to access your photos in Settings, then come back and try again.",
+    selectAria: "Select",
+    deselectAria: "Deselect",
+    previewPosition: (current, total) => `${current} of ${total}`,
   },
   requests: {
     title: "Message requests",
@@ -2636,6 +2677,25 @@ const zhHans: Strings = {
       max: "最多发送前 9 张",
     },
     busy: "媒体暂时不可用，请稍后再试。",
+  },
+  photoPicker: {
+    recents: "最近项目",
+    albums: "相册",
+    switchAlbumAria: "切换相册",
+    expandAria: "全屏",
+    viewPhotoAria: "查看大图",
+    preview: "预览",
+    original: "原图",
+    send: "发送",
+    sending: "发送中…",
+    loading: "正在加载照片…",
+    empty: "没有照片",
+    loadFailed: "照片加载失败",
+    forbiddenTitle: "需要访问相册",
+    forbiddenBody: "请在系统设置中允许 Keel 访问照片，然后返回重试。",
+    selectAria: "选择",
+    deselectAria: "取消选择",
+    previewPosition: (current, total) => `第 ${current} 张，共 ${total} 张`,
   },
   requests: {
     title: "消息请求",

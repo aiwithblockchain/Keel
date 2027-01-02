@@ -606,7 +606,11 @@ test("offline disables media/voice entry points and guards every enqueue", () =>
     "held voice cannot enqueue while offline",
   );
 
-  const image = slice(chat, "async function sendImageDraft", "async function chooseSource");
+  const image = slice(
+    chat,
+    "async function sendImageDraft",
+    "function enqueuePickedImages",
+  );
   assert.match(image, /^async function sendImageDraft\(\) \{\s*if \(!online\) \{\s*return;\s*\}/);
   assert.ok(
     image.lastIndexOf("onlineRef.current") < image.indexOf("takeImageDraft()"),
@@ -624,8 +628,18 @@ test("offline disables media/voice entry points and guards every enqueue", () =>
     "offline is re-checked before the picker opens",
   );
   assert.ok(
-    choose.lastIndexOf("onlineRef.current") < choose.indexOf("enqueueImage("),
+    choose.indexOf("onlineRef.current") < choose.indexOf("enqueuePickedImages("),
     "batch pick cannot enqueue while offline",
+  );
+  const pickerSend = slice(
+    chat,
+    "async function sendPickedFromLibrary",
+    "async function chooseSource",
+  );
+  assert.ok(
+    pickerSend.indexOf("onlineRef.current") <
+      pickerSend.indexOf("enqueuePickedImages("),
+    "in-app picker send cannot enqueue while offline",
   );
 });
 

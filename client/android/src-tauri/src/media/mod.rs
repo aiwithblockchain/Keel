@@ -125,6 +125,36 @@ fn display_name_for_reference(
     display_name_or_none(query(reference).as_deref())
 }
 
+/// One device album for the in-app photo picker; `count` is the image count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryAlbum {
+    pub id: String,
+    pub name: String,
+    pub count: u32,
+}
+
+impl LibraryAlbum {
+    pub fn into_tuple(self) -> (String, String, u32) {
+        (self.id, self.name, self.count)
+    }
+}
+
+/// One library image in the picker grid; `thumb_path` is a cached JPEG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryItem {
+    pub id: String,
+    pub thumb_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub taken_at: u64,
+}
+
+impl LibraryItem {
+    pub fn into_tuple(self) -> (String, String, u32, u32, u64) {
+        (self.id, self.thumb_path, self.width, self.height, self.taken_at)
+    }
+}
+
 /// Ordered multi-select result; `failed` counts images whose read/copy failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickedImages {
@@ -332,6 +362,128 @@ pub fn pick_images(
     }
 }
 
+/// Device albums for the in-app picker; first use may prompt for read access.
+pub fn library_albums() -> Result<Vec<LibraryAlbum>, CommandError> {
+    #[cfg(target_os = "android")]
+    {
+        let raw = android::library_albums()?;
+        parse_library_albums(&raw)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        stub::unsupported()
+    }
+}
+
+/// One page of library photos, newest first. `album_id` "" means all recent
+/// photos. Returns `(items, total, has_more)`.
+pub fn library_list(
+    album_id: &str,
+    offset: u32,
+    limit: u32,
+) -> Result<(Vec<LibraryItem>, u32, bool), CommandError> {
+    let limit = limit.clamp(1, 200);
+    #[cfg(target_os = "android")]
+    {
+        let offset = offset.min(i32::MAX as u32);
+        let raw = android::library_list(album_id, offset as i32, limit as i32)?;
+        let (items, total) = parse_library_page(&raw)?;
+        let has_more = offset.saturating_add(items.len() as u32) < total;
+        Ok((items, total, has_more))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (album_id, offset, limit);
+        stub::unsupported()
+    }
+}
+
+/// Cached larger preview path for the picker preview screen.
+pub fn library_preview(id: &str) -> Result<String, CommandError> {
+    #[cfg(target_os = "android")]
+    {
+        let raw = android::library_preview(id)?;
+        parse_library_preview(&raw)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = id;
+        stub::unsupported()
+    }
+}
+
+/// Copies the selected library items into drafts in selection order. Each item
+/// is read through the MediaStore image URI; a failed read counts as `failed`
+/// and never blocks the rest of the selection.
+pub fn library_import(
+    gate: &StorageGate,
+    drafts: &Path,
+    ids: &[String],
+) -> Result<PickedImages, CommandError> {
+    let expected = capture_storage_epoch(gate)?;
+    #[cfg(target_os = "android")]
+    {
+        let mut picks = Vec::new();
+        let mut failed = 0u32;
+        for id in ids {
+            if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+                failed += 1;
+                continue;
+            }
+            let reference = format!("content://media/external/images/media/{id}");
+            let filename = android::display_name(&reference);
+            let adopted = adopt_staged_pair(
+                gate,
+                drafts,
+                expected,
+                |staged_main, staged_preview| {
+                    match android::import_picked(
+                        &reference,
+                        path_str(staged_main)?,
+                        path_str(staged_preview)?,
+                    )? {
+                        ImportOutcome::Picked(info) => Ok(Some(info)),
+                        ImportOutcome::Format | ImportOutcome::Failed => Ok(None),
+                    }
+                },
+                |info| {
+                    claim_target_pair(
+                        drafts,
+                        "import",
+                        extension_for(&info.mime)?,
+                        "preview",
+                        "jpg",
+                    )
+                },
+            );
+            match adopted {
+                Ok(Some((info, path, preview_path))) => picks.push(PickedImage {
+                    path: into_string(path),
+                    preview_path: into_string(preview_path),
+                    mime: info.mime,
+                    width: info.width,
+                    height: info.height,
+                    filename,
+                }),
+                Ok(None) => failed += 1,
+                Err(failure) => {
+                    for pick in &picks {
+                        let _ = std::fs::remove_file(&pick.path);
+                        let _ = std::fs::remove_file(&pick.preview_path);
+                    }
+                    return Err(failure);
+                }
+            }
+        }
+        Ok(PickedImages { picks, failed })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (drafts, expected, ids);
+        stub::unsupported()
+    }
+}
+
 /// Starts a take into a fresh staging file and returns the epoch the stop path
 /// must still see. `None` means a cancel landed while the permission prompt
 /// was up: nothing is recording and the staging file is already removed. The
@@ -419,6 +571,7 @@ pub fn image_to_jpeg(
     gate: &StorageGate,
     drafts: &Path,
     path: &str,
+    original: bool,
 ) -> Result<ImageFile, CommandError> {
     let expected = capture_storage_epoch(gate)?;
     #[cfg(target_os = "android")]
@@ -427,7 +580,7 @@ pub fn image_to_jpeg(
             gate,
             drafts,
             expected,
-            |staged| android::image_to_jpeg(path, path_str(staged)?),
+            |staged| android::image_to_jpeg(path, path_str(staged)?, original),
             |_| claim_target(drafts, "send", "jpg"),
         )?;
         Ok(ImageFile {
@@ -440,7 +593,7 @@ pub fn image_to_jpeg(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (drafts, expected, path);
+        let _ = (drafts, expected, path, original);
         stub::unsupported()
     }
 }
@@ -1094,6 +1247,89 @@ pub(crate) fn parse_cleanup(raw: &str) -> Result<u32, CommandError> {
     parse_u32(take(&mut parts)?)
 }
 
+/// Shared status words of the library bridge calls.
+fn library_failure(raw: &str) -> Option<CommandError> {
+    match raw {
+        "FORBIDDEN" => Some(error::forbidden()),
+        "BUSY" => Some(error::conflict()),
+        "INVALID" => Some(error::invalid_input()),
+        "ERROR" => Some(error::internal()),
+        _ => None,
+    }
+}
+
+/// Decodes `OK|count|[id|name|count]*` from the album query.
+pub(crate) fn parse_library_albums(raw: &str) -> Result<Vec<LibraryAlbum>, CommandError> {
+    if let Some(failure) = library_failure(raw) {
+        return Err(failure);
+    }
+    let all = fields(raw);
+    if all.first() != Some(&"OK") {
+        return Err(error::internal());
+    }
+    let count = all
+        .get(1)
+        .and_then(|value| value.parse::<usize>().ok())
+        .ok_or_else(error::internal)?;
+    if all.len() != 2 + count * 3 {
+        return Err(error::internal());
+    }
+    let mut albums = Vec::with_capacity(count);
+    for chunk in all[2..].chunks(3) {
+        albums.push(LibraryAlbum {
+            id: chunk[0].to_owned(),
+            name: chunk[1].to_owned(),
+            count: parse_u32(chunk[2])?,
+        });
+    }
+    Ok(albums)
+}
+
+/// Decodes `OK|total|count|[id|thumb|w|h|takenAt]*` from one grid page.
+pub(crate) fn parse_library_page(raw: &str) -> Result<(Vec<LibraryItem>, u32), CommandError> {
+    if let Some(failure) = library_failure(raw) {
+        return Err(failure);
+    }
+    let all = fields(raw);
+    if all.first() != Some(&"OK") {
+        return Err(error::internal());
+    }
+    let total = all
+        .get(1)
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(error::internal)?;
+    let count = all
+        .get(2)
+        .and_then(|value| value.parse::<usize>().ok())
+        .ok_or_else(error::internal)?;
+    if all.len() != 3 + count * 5 {
+        return Err(error::internal());
+    }
+    let mut items = Vec::with_capacity(count);
+    for chunk in all[3..].chunks(5) {
+        items.push(LibraryItem {
+            id: chunk[0].to_owned(),
+            thumb_path: chunk[1].to_owned(),
+            width: parse_u32(chunk[2])?,
+            height: parse_u32(chunk[3])?,
+            taken_at: parse_u64(chunk[4])?,
+        });
+    }
+    Ok((items, total))
+}
+
+/// Decodes `OK|path` from the preview render.
+pub(crate) fn parse_library_preview(raw: &str) -> Result<String, CommandError> {
+    if let Some(failure) = library_failure(raw) {
+        return Err(failure);
+    }
+    let mut parts = fields(raw).into_iter();
+    if take(&mut parts)? != "OK" {
+        return Err(error::internal());
+    }
+    Ok(take(&mut parts)?.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1436,6 +1672,98 @@ mod tests {
         assert!(parse_cleanup("ERROR").is_err());
     }
 
+    #[test]
+    fn library_bridge_replies_decode_and_map_failures() {
+        let albums = parse_library_albums("OK\u{1f}2\u{1f}-123\u{1f}Camera\u{1f}9\u{1f}45\u{1f}Screenshots\u{1f}5")
+            .unwrap();
+        assert_eq!(
+            albums,
+            vec![
+                LibraryAlbum {
+                    id: "-123".into(),
+                    name: "Camera".into(),
+                    count: 9
+                },
+                LibraryAlbum {
+                    id: "45".into(),
+                    name: "Screenshots".into(),
+                    count: 5
+                },
+            ]
+        );
+        assert_eq!(
+            parse_library_albums("FORBIDDEN").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            parse_library_albums("BUSY").unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(
+            parse_library_albums("ERROR").unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert!(parse_library_albums("OK\u{1f}2\u{1f}only").is_err());
+
+        let (items, total) = parse_library_page(
+            "OK\u{1f}42\u{1f}2\u{1f}7\u{1f}/cache/thumb-a.jpg\u{1f}4032\u{1f}3024\u{1f}1700000000\u{1f}8\u{1f}\u{1f}0\u{1f}0\u{1f}0",
+        )
+        .unwrap();
+        assert_eq!(total, 42);
+        assert_eq!(
+            items,
+            vec![
+                LibraryItem {
+                    id: "7".into(),
+                    thumb_path: "/cache/thumb-a.jpg".into(),
+                    width: 4032,
+                    height: 3024,
+                    taken_at: 1_700_000_000,
+                },
+                LibraryItem {
+                    id: "8".into(),
+                    thumb_path: String::new(),
+                    width: 0,
+                    height: 0,
+                    taken_at: 0,
+                },
+            ]
+        );
+        assert_eq!(
+            parse_library_page("INVALID").unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        assert!(parse_library_page("OK\u{1f}1\u{1f}1").is_err());
+
+        assert_eq!(
+            parse_library_preview("OK\u{1f}/cache/preview-a.jpg").unwrap(),
+            "/cache/preview-a.jpg"
+        );
+        assert_eq!(
+            parse_library_preview("FORBIDDEN").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert!(parse_library_preview("OK").is_err());
+    }
+
+    #[test]
+    fn library_import_rejects_non_numeric_ids_before_any_bridge_call() {
+        let root = temp_root("library-import");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let ids = vec![
+            "".to_string(),
+            "../1".to_string(),
+            "12/34".to_string(),
+            "abc".to_string(),
+        ];
+        // Host builds fail closed in the bridge stub; the guard runs first.
+        let result = library_import(&gate, &drafts, &ids);
+        assert!(result.is_err());
+        assert!(file_names(&drafts).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     // ---- fence: draft writes vs erase (P1b-1b) ---------------------------
 
     #[test]
@@ -1732,6 +2060,7 @@ mod tests {
         for (signature, helper) in [
             ("fn pick_image(", "adopt_staged_pair("),
             ("fn pick_images(", "adopt_staged_pair("),
+            ("fn library_import(", "adopt_staged_pair("),
             ("fn image_to_jpeg(", "adopt_staged("),
             ("fn record_start(", "create_stage_files("),
             ("fn record_stop(", "check_recording_epoch("),
@@ -1745,8 +2074,8 @@ mod tests {
         }
         assert_eq!(
             production.matches("adopt_staged_pair(").count(),
-            2,
-            "pick_image and pick_images adopt through the pair helper"
+            3,
+            "pick_image, pick_images and library_import adopt through the pair helper"
         );
         assert_eq!(
             production.matches("commit_staged(").count(),

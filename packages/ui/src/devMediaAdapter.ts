@@ -7,6 +7,8 @@ import type {
 } from "@keel/contracts";
 import type {
   DownloadedMedia,
+  LibraryAlbum,
+  LibraryPhoto,
   MediaAdapter,
   MediaSendOptions,
   MediaSource,
@@ -176,6 +178,24 @@ export function createDevMediaAdapter(
     (payload: MediaDownloadProgressPayload) => void
   >();
 
+  // Synthetic photo library for the in-app "Recents" picker in the dev shell.
+  const libraryAlbumsList: LibraryAlbum[] = [
+    { id: "camera", name: "Camera", count: 9 },
+    { id: "screenshots", name: "Screenshots", count: 5 },
+  ];
+  const libraryPhotosList: Array<LibraryPhoto & { album: string }> =
+    Array.from({ length: 14 }, (_value, index) => {
+      const number = index + 1;
+      return {
+        id: `lib-${number}`,
+        thumbPath: `${DEV_DIR}/library-${number}.jpg`,
+        width: 1280,
+        height: 960,
+        takenAt: Date.now() - index * 3_600_000,
+        album: number <= 9 ? "camera" : "screenshots",
+      };
+    });
+
   function emitUpload(
     payload: MediaUploadProgressPayload,
   ): void {
@@ -236,6 +256,62 @@ export function createDevMediaAdapter(
       };
     },
 
+    async libraryAlbums() {
+      await delay(120);
+      if (flag("__keelTestLibraryForbidden")) {
+        fail("FORBIDDEN");
+      }
+      return libraryAlbumsList;
+    },
+
+    async libraryPhotos(albumId: string, offset: number, limit: number) {
+      await delay(120);
+      if (flag("__keelTestLibraryForbidden")) {
+        fail("FORBIDDEN");
+      }
+      const matching = libraryPhotosList.filter(
+        (photo) => albumId === "" || photo.album === albumId,
+      );
+      const items = matching
+        .slice(offset, offset + limit)
+        .map(({ album: _album, ...photo }) => photo);
+      return {
+        items,
+        total: matching.length,
+        hasMore: offset + items.length < matching.length,
+      };
+    },
+
+    async libraryPreview(id: string) {
+      await delay(80);
+      if (flag("__keelTestLibraryForbidden")) {
+        fail("FORBIDDEN");
+      }
+      return `${DEV_DIR}/library-preview-${id}.jpg`;
+    },
+
+    async libraryImport(ids: string[]) {
+      await delay(200);
+      if (flag("__keelTestMediaConvertFail")) {
+        fail("INTERNAL");
+      }
+      const picks = ids.map((id) => {
+        const path = `${DEV_DIR}/pick-${id}.jpg`;
+        const previewPath = `${DEV_DIR}/preview-${id}.jpg`;
+        tempFiles.add(path);
+        tempFiles.add(previewPath);
+        return {
+          path,
+          previewPath,
+          mime: "image/jpeg",
+          width: 1280,
+          height: 960,
+          filename: `library-${id}.jpg`,
+        };
+      });
+      return { picks, failed: 0 };
+    },
+
     async recordStart() {
       await delay(120);
       if (flag("__keelTestMediaMicDenied")) {
@@ -283,6 +359,10 @@ export function createDevMediaAdapter(
       if (path.endsWith(".m4a") || path.endsWith(".aac")) {
         voiceUrl ??= devAudioUrl();
         return voiceUrl;
+      }
+      const library = /(?:library-preview-)?library-(\d+)\.jpg$/.exec(path);
+      if (library) {
+        return devPhotoUrl(`Photo ${library[1]}`);
       }
       return devPhotoUrl(path);
     },
