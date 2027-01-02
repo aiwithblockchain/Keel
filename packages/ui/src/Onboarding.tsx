@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { ReactNode, RefObject } from "react";
 
 import type { CommandError, TermsStatus } from "@keel/contracts";
 import { TERMS_VERSION } from "@keel/contracts";
@@ -29,8 +30,82 @@ import {
 } from "./terms.ts";
 import type { VaultCoreClient } from "./types.ts";
 
-type Step = 1 | 2 | 3 | 4;
+type Step = 1 | 2 | 3 | 4 | 5;
 type Mode = "create" | "import";
+
+type NoticeItemKey = "key" | "receipt" | "expiry" | "duress";
+
+// The four pre-use notices, in the fixed order from the design (§5).
+// Icons are inline line-art SVGs; they are decorative and aria-hidden.
+const NOTICE_ITEMS: ReadonlyArray<{ key: NoticeItemKey; icon: ReactNode }> = [
+  {
+    key: "key",
+    icon: (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+        <circle cx="16.5" cy="7.5" r=".7" fill="currentColor" />
+      </svg>
+    ),
+  },
+  {
+    key: "receipt",
+    icon: (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+        <path d="M8 12h8" />
+      </svg>
+    ),
+  },
+  {
+    key: "expiry",
+    icon: (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M5 22h14" />
+        <path d="M5 2h14" />
+        <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" />
+        <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
+      </svg>
+    ),
+  },
+  {
+    key: "duress",
+    icon: (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+        <path d="M22 21H7" />
+        <path d="m5 11 9 9" />
+      </svg>
+    ),
+  },
+];
 
 type ConfirmItem = {
   pos: number;
@@ -75,6 +150,89 @@ function buildConfirm(words: string[]): ConfirmItem[] {
 
 function splitWords(text: string): string[] {
   return text.trim().split(/\s+/).filter(Boolean);
+}
+
+/**
+ * Step 5: the pre-use notice. Four cards in one scroll area plus the fixed
+ * footer with the single ack checkbox and the start button. Kept as a pure
+ * presentational component so the rendered markup can be smoke-tested.
+ */
+export function OnboardingNotice({
+  t,
+  header,
+  ack,
+  canScroll,
+  finishing,
+  scrollRef,
+  onToggleAck,
+  onFinish,
+}: {
+  t: Strings;
+  header: ReactNode;
+  ack: boolean;
+  canScroll: boolean;
+  finishing: boolean;
+  scrollRef: RefObject<HTMLDivElement | null>;
+  onToggleAck: () => void;
+  onFinish: () => void;
+}) {
+  const copy = t.onboarding;
+  return (
+    <>
+      <div className="notice-scroll-wrap">
+        <div className={`content ob-content notice-scroll`} ref={scrollRef}>
+          {header}
+          <h1 className="ob-title">{copy.notice.title}</h1>
+          <p className="ob-lede">{copy.notice.lede}</p>
+          <ul className="notice-list" role="list">
+            {NOTICE_ITEMS.map((item) => (
+              <li className="notice-card" key={item.key}>
+                <span className="notice-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+                <div className="notice-copy">
+                  <h2>{copy.notice.items[item.key].title}</h2>
+                  <p>{copy.notice.items[item.key].body}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+        {canScroll ? (
+          <>
+            <div className="notice-fade" aria-hidden="true" />
+            <div className="notice-cue" aria-hidden="true">
+              {copy.notice.scrollCue}
+            </div>
+          </>
+        ) : null}
+      </div>
+      <div className="ob-actions">
+        <p className="notice-hint">{copy.notice.hint}</p>
+        <button
+          className={`consent notice-ack${ack ? " on" : ""}`}
+          type="button"
+          aria-pressed={ack}
+          aria-label={copy.notice.ack}
+          onClick={onToggleAck}
+        >
+          <span className="box" aria-hidden="true">
+            {ack ? "✓" : ""}
+          </span>
+          <span>{copy.notice.ack}</span>
+        </button>
+        <button
+          className={`primary${ack && !finishing ? "" : " disabled"}`}
+          type="button"
+          disabled={!ack || finishing}
+          aria-disabled={!ack || finishing ? true : undefined}
+          onClick={onFinish}
+        >
+          {copy.notice.cta}
+        </button>
+      </div>
+    </>
+  );
 }
 
 export function Onboarding({
@@ -132,6 +290,9 @@ export function Onboarding({
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
   const [nickname, setNickname] = useState("");
+  const [noticeAck, setNoticeAck] = useState(false);
+  const [noticeCanScroll, setNoticeCanScroll] = useState(false);
+  const noticeScrollRef = useRef<HTMLDivElement | null>(null);
   const committedPasswordRef = useRef("");
   const finishingRef = useRef(false);
   const [finishing, setFinishing] = useState(false);
@@ -245,6 +406,40 @@ export function Onboarding({
     element.style.height = `${element.scrollHeight}px`;
   }, [importText, step, mode]);
 
+  // Step 5: show the scroll cue only while more of the notice list is below
+  // the fold (English, narrow widths, large text). It hides at the bottom.
+  useEffect(() => {
+    if (step !== 5) {
+      setNoticeCanScroll(false);
+      return;
+    }
+    const element = noticeScrollRef.current;
+    if (!element) {
+      return;
+    }
+    const sync = () => {
+      setNoticeCanScroll(
+        element.scrollHeight - element.scrollTop - element.clientHeight > 2,
+      );
+    };
+    sync();
+    element.addEventListener("scroll", sync, { passive: true });
+    window.addEventListener("resize", sync);
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
+    observer?.observe(element);
+    // Content can grow after mount (language switch, reflow, large text);
+    // watching the direct children as well re-syncs the cue for those too.
+    for (const child of Array.from(element.children)) {
+      observer?.observe(child);
+    }
+    return () => {
+      element.removeEventListener("scroll", sync);
+      window.removeEventListener("resize", sync);
+      observer?.disconnect();
+    };
+  }, [step, t]);
+
   function showToast(text: string, failed: boolean) {
     setToast({ text, failed });
     if (toastTimer.current !== null) clearTimeout(toastTimer.current);
@@ -340,7 +535,7 @@ export function Onboarding({
         setDoc(null);
         return true;
       }
-      if (step === 2 || step === 3 || step === 4) {
+      if (step === 2 || step === 3 || step === 4 || step === 5) {
         goBack();
         return true;
       }
@@ -541,6 +736,12 @@ export function Onboarding({
     // Done → password: keep both fields so an input slip can be checked.
     if (step === 4) {
       setStep(3);
+      return;
+    }
+    // Notice → nickname: re-entering the notice always requires a fresh ack.
+    if (step === 5) {
+      setStep(4);
+      setNoticeAck(false);
     }
   }
 
@@ -742,8 +943,16 @@ export function Onboarding({
     return copy.done.nameHint;
   }
 
+  function continueToNotice() {
+    if (!nicknameCheck.ok) {
+      return;
+    }
+    setError("");
+    setStep(5);
+  }
+
   async function finishOnboarding() {
-    if (!nicknameCheck.ok || finishingRef.current) {
+    if (!nicknameCheck.ok || !noticeAck || finishingRef.current) {
       return;
     }
     finishingRef.current = true;
@@ -759,37 +968,54 @@ export function Onboarding({
   }
 
   const contentClass = "content ob-content";
+  const header = (
+    <>
+      <div className="ob-top">
+        {step > 1 ? (
+          <button
+            className="icon-btn ob-back"
+            type="button"
+            aria-label={t.back}
+            disabled={busy || validating || finishing}
+            aria-disabled={finishing ? true : undefined}
+            onClick={() => {
+              if (!finishing && !finishingRef.current) {
+                goBack();
+              }
+            }}
+          >
+            <BackIcon />
+          </button>
+        ) : null}
+        <span className="ob-step">{t.stepOf(step, 5)}</span>
+      </div>
+      <div className="ob-bar">
+        <div className="progress">
+          <i style={{ width: `${Math.round((step / 5) * 100)}%` }} />
+        </div>
+      </div>
+      <div className="ob-brand">
+        <span className="brand-mark">K</span>
+        <strong>{t.brand}</strong>
+      </div>
+    </>
+  );
   return (
-    <div className="page">
+    <div className={step === 5 ? "page ob-notice" : "page"}>
+      {step === 5 ? (
+        <OnboardingNotice
+          t={t}
+          header={header}
+          ack={noticeAck}
+          canScroll={noticeCanScroll}
+          finishing={finishing}
+          scrollRef={noticeScrollRef}
+          onToggleAck={() => setNoticeAck((value) => !value)}
+          onFinish={() => void finishOnboarding()}
+        />
+      ) : (
       <div className={contentClass}>
-        <div className="ob-top">
-          {step > 1 ? (
-            <button
-              className="icon-btn ob-back"
-              type="button"
-              aria-label={t.back}
-              disabled={busy || validating || finishing}
-              aria-disabled={finishing ? true : undefined}
-              onClick={() => {
-                if (!finishing && !finishingRef.current) {
-                  goBack();
-                }
-              }}
-            >
-              <BackIcon />
-            </button>
-          ) : null}
-          <span className="ob-step">{t.stepOf(step, 4)}</span>
-        </div>
-        <div className="ob-bar">
-          <div className="progress">
-            <i style={{ width: `${Math.round((step / 4) * 100)}%` }} />
-          </div>
-        </div>
-        <div className="ob-brand">
-          <span className="brand-mark">K</span>
-          <strong>{t.brand}</strong>
-        </div>
+        {header}
 
         {step === 1 ? (
           <>
@@ -1070,6 +1296,7 @@ export function Onboarding({
           </>
         ) : null}
       </div>
+      )}
 
       {step === 2 && mode === "import" ? (
         <div className="ob-actions">
@@ -1148,9 +1375,9 @@ export function Onboarding({
             type="button"
             disabled={!nicknameCheck.ok || finishing}
             aria-disabled={!nicknameCheck.ok || finishing ? true : undefined}
-            onClick={() => void finishOnboarding()}
+            onClick={continueToNotice}
           >
-            {copy.done.start}
+            {copy.notice.next}
           </button>
         </div>
       ) : null}

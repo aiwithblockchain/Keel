@@ -197,6 +197,21 @@ export interface Strings {
       addressLabel: string;
       start: string;
     };
+    notice: {
+      title: string;
+      lede: string;
+      ack: string;
+      hint: string;
+      cta: string;
+      next: string;
+      scrollCue: string;
+      items: {
+        key: { title: string; body: string };
+        receipt: { title: string; body: string };
+        expiry: { title: string; body: string };
+        duress: { title: string; body: string };
+      };
+    };
     docs: {
       terms: DocContent;
       privacy: DocContent;
@@ -1169,15 +1184,42 @@ const en: Strings = {
       failed: "Something went wrong. Try again.",
     },
     done: {
-      title: "You’re set",
+      title: "Set your nickname",
       nameLabel: "Your name (required)",
       namePlaceholder: "Your name",
       nameHint: "Contacts will see this name.",
       nameTooLong: "Use 24 characters or fewer.",
-      nameEmptyHint: "Enter a name to start.",
+      nameEmptyHint: "Enter a name to continue.",
       avatarNote: "You can change your avatar later in Settings.",
       addressLabel: "Your address",
       start: "Start",
+    },
+    notice: {
+      title: "Four things to know before you start",
+      lede: "Keel works differently from most chat apps. Take a moment to read these four points.",
+      ack: "I have read and understand these four points",
+      hint: "Next, Keel will connect to the network to send messages and ask for notification permission to alert you.",
+      cta: "I understand — get started",
+      next: "Next",
+      scrollCue: "Scroll to see all four ↓",
+      items: {
+        key: {
+          title: "Your key stays with you",
+          body: "Messages are end-to-end encrypted. Your recovery phrase is effectively your private key — only you hold it. If you lose it, we can’t recover it for you.",
+        },
+        receipt: {
+          title: "Deleted on receipt, no history on a new device",
+          body: "Once the recipient’s device confirms receipt, the server immediately deletes the message content and keeps no copy of received messages. Switching devices or importing your account again won’t bring back your chat history.",
+        },
+        expiry: {
+          title: "Unreceived after 7 days, deleted",
+          body: "If a message isn’t received within 7 days, the server deletes it and the recipient will never get it. Turn on notifications so you’re alerted in time.",
+        },
+        duress: {
+          title: "Self-destruct password erases Keel data on this device",
+          body: "If you turn on the self-destruct password, entering it on the unlock screen silently erases all Keel data on this device, including your local account. It can’t be undone — you’ll need your recovery phrase to import your account again.",
+        },
+      },
     },
     docs: {
       terms: {
@@ -2324,15 +2366,42 @@ const zhHans: Strings = {
       failed: "出了点问题，请重试。",
     },
     done: {
-      title: "大功告成",
+      title: "设置昵称",
       nameLabel: "你的名字（必填）",
       namePlaceholder: "你的名字",
       nameHint: "你的联系人会看到这个名字。",
       nameTooLong: "昵称不能超过 24 个字符。",
-      nameEmptyHint: "输入名字后即可开始。",
+      nameEmptyHint: "输入名字后可继续。",
       avatarNote: "头像之后可在设置里更换。",
       addressLabel: "你的地址",
       start: "开始",
+    },
+    notice: {
+      title: "开始前，请了解这 4 件事",
+      lede: "Keel 和常见的聊天软件不太一样。请花一点时间读完这 4 点。",
+      ack: "我已阅读并了解以上 4 点",
+      hint: "接下来，Keel 会联网并请求通知权限，用于收发消息和提醒。",
+      cta: "我已了解，开始使用",
+      next: "下一步",
+      scrollCue: "向下滚动查看全部 4 条 ↓",
+      items: {
+        key: {
+          title: "密钥只在你手里",
+          body: "Keel 的消息是端到端加密的。恢复短语（相当于你的私钥）由你自己保管；一旦丢失，我们也无法帮你找回。",
+        },
+        receipt: {
+          title: "收到即删，换设备不同步",
+          body: "对方设备确认收到后，服务器会立即删除消息内容，不保存已收到的消息。换设备或重新导入账号后，不会同步历史聊天记录。",
+        },
+        expiry: {
+          title: "7 天未接收，消息会被删除",
+          body: "超过 7 天没有被接收的消息，服务器会删除，接收方再也收不到。开启通知，可提醒你及时接收。",
+        },
+        duress: {
+          title: "自毁密码清空本机 Keel 数据",
+          body: "设置自毁密码后，在解锁界面输入它会静默清除本机全部 Keel 数据，包括本机账号，且无法撤销；之后需用恢复短语重新导入账号。",
+        },
+      },
     },
     docs: {
       terms: {
@@ -2948,7 +3017,7 @@ const zhHans: Strings = {
     deleteTitle: "删除账号",
     consequences: [
       "本机密钥、钱包、聊天与本地数据将被删除。",
-      "此操作不可恢复，只能通过助记词重新导入。",
+      "此操作不可恢复，只能通过恢复短语重新导入。",
     ],
     consequenceSubscription:
       "删除不会取消商店自动续订；如需取消，请到 App Store / Google Play 操作。",
@@ -3211,7 +3280,7 @@ const zhHans: Strings = {
     duressLabel: "自毁密码",
     duressConfirmLabel: "确认自毁密码",
     duressEnableNote:
-      "在解锁界面输入自毁密码会静默擦除本机保险库，不可恢复，只能用助记词重建。",
+      "在解锁界面输入自毁密码会静默擦除本机保险库，不可恢复，只能用恢复短语重建。",
     duressDisableNote: "关闭后，自毁密码不再生效。",
     duressConfirmOn: "开启自毁密码？",
     duressConfirmOff: "关闭自毁密码？",
