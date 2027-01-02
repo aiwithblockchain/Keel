@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-fs="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 图片消息复制（Copy image）Hi-Fi（2027-01-02）</title>
+<style>
+  /* Tokens mirror packages/ui/src/styles.css (dark :root + light overrides). */
+  :root {
+    --bg: #0b1220;
+    --page-bg: #070c16;
+    --bar-bg: #0b1220;
+    --device-shell: #1b2535;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --border-control: rgba(233, 244, 242, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --focus-ring: #5eead4;
+    --danger-ink: #f87171;
+    --msg-them-bg: var(--surface-2);
+    --msg-me-bg: #54EFD1;
+    --input-bg: rgba(233, 244, 242, 0.055);
+    --menu-glass-bg: rgba(24, 34, 48, 0.86);
+    --menu-glass-border: rgba(233, 244, 242, 0.16);
+    --shadow: rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #FFFFFF;
+    --page-bg: #e8efed;
+    --bar-bg: #FFFFFF;
+    --device-shell: #ffffff;
+    --surface: #FFFFFF;
+    --surface-2: #E9F1EF;
+    --text: #0B1220;
+    --text-body: #1F2A33;
+    --text-muted: #52616B;
+    --text-faint: #5F6E78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --border-control: #7A8791;
+    --accent: #5EEAD4;
+    --accent-ink: #0B6E66;
+    --on-accent: #0B1220;
+    --accent-dim: #E3F3F0;
+    --focus-ring: #0B6E66;
+    --danger-ink: #B42318;
+    --msg-them-bg: #EDEEEF;
+    --msg-me-bg: #54EFD1;
+    --input-bg: #EDEEEF;
+    --menu-glass-bg: rgba(244, 248, 251, 0.86);
+    --menu-glass-border: rgba(11, 18, 32, 0.08);
+    --shadow: rgba(11, 18, 32, 0.12);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  body {
+    margin: 0; background: var(--page-bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased; line-height: 1.5;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text-muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* ---------- Page chrome ---------- */
+  .toolbar {
+    position: sticky; top: 0; z-index: 60; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 22px; background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px); border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); letter-spacing: 0.06em; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button { border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px; cursor: pointer; min-height: 44px; min-width: 44px; }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  main { max-width: 1320px; margin: 0 auto; padding: 0 22px 64px; }
+  .hero { padding: 34px 0 8px; max-width: 1080px; }
+  .hero-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 8px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.16; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 10px; color: var(--text-body); font-size: 14.5px; line-height: 1.75; max-width: 96ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 11.5px; }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .jump-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .jump-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-body); text-decoration: none; font-size: 12px; font-weight: 600; }
+  .jump-nav a:hover { border-color: var(--line-strong); color: var(--text); }
+  .jump-nav a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .rule-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 10px; margin-top: 16px; }
+  .rule-chip { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 10px 12px; }
+  .rule-chip strong { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 2px; }
+  .rule-chip span { font-size: 12px; color: var(--text-muted); line-height: 1.55; }
+  .section { padding: 34px 0 4px; }
+  .section > h2 { margin: 0 0 4px; font-size: 22px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 18px; color: var(--text-muted); font-size: 13.5px; line-height: 1.7; max-width: 96ch; }
+  .frames { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 26px 22px; align-items: start; }
+  .frame { margin: 0; min-width: 0; }
+  .frame > figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 0 2px 10px; font-size: 13px; font-weight: 650; color: var(--text); }
+  .frame > figcaption .tag { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-muted); }
+  .frame > figcaption .tag.signal { color: var(--accent-ink); border-color: var(--line-strong); background: var(--accent-dim); }
+  .frame-note { margin: 10px 2px 0; font-size: 12px; color: var(--text-muted); line-height: 1.65; }
+  .frame-note code { font-size: 11px; }
+
+  .phone { width: 412px; max-width: 100%; padding: 10px; border-radius: 46px; background: var(--device-shell); border: 1px solid var(--line); box-shadow: 0 18px 50px var(--shadow); }
+  .phone.narrow { width: 342px; }
+  .screen { --fs: 1; position: relative; width: 388px; max-width: 100%; height: 842px; border-radius: 36px; overflow: hidden; background: var(--bg); color: var(--text); display: flex; flex-direction: column; font-size: calc(17px * var(--fs)); line-height: 1.45; }
+  .phone.narrow .screen { width: 320px; height: 568px; border-radius: 30px; }
+  .phone.narrow .screen.tiny { height: 240px; }
+  html[data-fs="2"] .screen { --fs: 2; }
+  .screen.fs-200 { --fs: 2; }
+  .screen button { font-family: inherit; }
+  .screen button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .hint { font-size: calc(12px * var(--fs)); color: var(--text-muted); line-height: 1.5; }
+
+  /* ---------- Chat page (mirror production class names) ---------- */
+  .page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+  .chat-head { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 7px 16px; min-height: 52px; border-bottom: 1px solid var(--line); background: var(--bar-bg); }
+  .icon-btn { position: relative; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; }
+  .icon-btn svg { width: 22px; height: 22px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .chat-avatar { flex: 0 0 auto; width: 32px; height: 32px; border-radius: 50%; background: var(--surface-2); display: inline-flex; align-items: center; justify-content: center; font-size: calc(13px * var(--fs)); font-weight: 700; color: var(--text-muted); }
+  .chat-head-text { display: flex; flex-direction: column; min-width: 0; }
+  .chat-head-name { font-size: calc(17px * var(--fs)); font-weight: 600; line-height: 1.2; }
+  .chat-head-sub { font-size: calc(12px * var(--fs)); color: var(--text-muted); line-height: 1.3; }
+  .content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 16px 8px; }
+  .messages { display: flex; flex-direction: column; gap: 16px; }
+  .msg-row { max-width: 78%; display: flex; flex-direction: column; min-width: 0; }
+  .msg-row.them { align-self: flex-start; align-items: flex-start; }
+  .msg-row.me { align-self: flex-end; align-items: flex-end; }
+  .msg-row.outbox-row { max-width: 86%; }
+  .msg-line { display: flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; }
+  .msg-line .msg { min-width: 0; }
+  .msg { padding: 10px 12px 8px; border-radius: 16px; font-size: calc(17px * var(--fs)); line-height: 1.45; max-width: 100%; overflow-wrap: anywhere; }
+  .msg.them { background: var(--msg-them-bg); color: var(--text); }
+  .msg.me { background: var(--msg-me-bg); color: var(--on-accent); }
+  .msg.them.tail { border-bottom-left-radius: 6px; }
+  .msg.me.tail { border-bottom-right-radius: 6px; }
+  .msg.me:has(.msg-media):not(:has(> .msg-caption)) { padding: 0; background: transparent; }
+  .msg-caption { margin-top: 6px; }
+  .msg.me .msg-caption { color: var(--on-accent); }
+  .msg-media { display: block; }
+  .media-bubble-image { display: block; width: 150px; max-width: 100%; height: 150px; max-height: 200px; object-fit: cover; border-radius: 12px; }
+  .msg-media-pending { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 150px; height: 150px; border-radius: 12px; background: var(--surface); }
+  .msg-media-skeleton { display: block; width: 100%; height: 100%; border-radius: 12px; background: var(--surface-2); }
+  .msg-media-pending .hint { position: absolute; }
+  .msg-media-pending { position: relative; }
+  .msg-media-pending .hint { position: static; }
+  .msg-media-skeleton { position: absolute; inset: 0; }
+  .msg-media-pending .hint { position: relative; z-index: 1; }
+  .msg-media-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 150px; min-height: 96px; padding: 10px; border-radius: 12px; background: var(--surface); text-align: center; }
+  .msg-media-failed .ghost { min-height: 44px; min-width: 44px; padding: 0 10px; border: 0; background: transparent; color: var(--accent-ink); font-size: calc(15px * var(--fs)); font-weight: 600; cursor: pointer; }
+  .msg.me .msg-media-pending, .msg.me .msg-media-failed { background: color-mix(in srgb, var(--on-accent) 10%, transparent); }
+  .msg.me .msg-media-failed .hint { color: color-mix(in srgb, var(--on-accent) 72%, transparent); }
+  .msg.me .msg-media-failed .ghost { color: var(--on-accent); }
+  .msg-voice { display: flex; align-items: center; gap: 8px; min-width: 120px; }
+  .voice-play { flex: none; width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-dim); color: var(--accent-ink); }
+  .msg.me .voice-play { background: color-mix(in srgb, var(--on-accent) 14%, transparent); color: var(--on-accent); }
+  .voice-play svg { width: 16px; height: 16px; display: block; fill: currentColor; stroke: none; }
+  .voice-dur { font-size: calc(14px * var(--fs)); font-variant-numeric: tabular-nums; }
+  .msg-envelope { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 18px 16px; border: 1px solid var(--line-strong); background: var(--surface); border-radius: 16px; text-align: center; }
+  .msg-envelope strong { font-size: calc(15px * var(--fs)); font-weight: 600; }
+  .msg-envelope span { font-size: calc(12px * var(--fs)); color: var(--text-muted); }
+  .msg-meta { display: flex; align-items: center; gap: 6px; margin-top: 3px; padding: 0 2px; font-size: calc(11px * var(--fs)); color: var(--text-muted); }
+  .msg-status { display: inline-flex; align-items: center; gap: 4px; font-size: calc(11px * var(--fs)); color: var(--text-muted); }
+  .msg-status.failed { color: var(--danger-ink); }
+  .msg-status svg { width: 12px; height: 12px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .msg-status.failed svg { fill: none; stroke: currentColor; }
+  .msg-retry { flex: none; min-height: 44px; padding: 0 8px; border: 0; background: transparent; color: var(--accent-ink); font: inherit; font-weight: 600; font-size: calc(15px * var(--fs)); cursor: pointer; }
+
+  .composer { flex: 0 0 auto; display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--bar-bg); }
+  .composer-pill { flex: 1; min-width: 0; min-height: 38px; display: flex; align-items: center; padding: 8px 12px; border-radius: 24px; background: var(--input-bg); color: var(--text-faint); font-size: calc(15px * var(--fs)); }
+  .composer-send { flex: none; width: 42px; height: 42px; border: 0; border-radius: 999px; background: var(--accent); color: var(--on-accent); display: inline-flex; align-items: center; justify-content: center; }
+  .composer-send svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---------- Message long-press menu (mirror production) ---------- */
+  .msg-menu-layer { position: absolute; inset: 0; z-index: 30; }
+  .msg-menu {
+    position: absolute; width: max-content;
+    min-width: min(var(--msg-menu-width, 184px), calc(var(--msg-menu-vw, 100%) - 24px));
+    max-width: calc(var(--msg-menu-vw, 100%) - 24px);
+    max-height: calc(var(--msg-menu-vh, 100%) - 24px);
+    overflow-y: auto; overflow-wrap: anywhere; padding: 4px 0;
+    border: 1px solid var(--menu-glass-border); border-radius: 22px;
+    background: var(--menu-glass-bg);
+    -webkit-backdrop-filter: blur(28px) saturate(1.8); backdrop-filter: blur(28px) saturate(1.8);
+    box-shadow: 0 14px 34px var(--shadow), 0 2px 8px var(--shadow);
+    display: flex; flex-direction: column;
+  }
+  .msg-menu-list { display: flex; flex-direction: column; min-width: 0; }
+  .msg-menu-item {
+    position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%;
+    min-height: 48px; padding: 0 16px; border: 0; border-radius: 0; background: none; color: var(--text);
+    font: inherit; font-size: calc(16px * var(--fs)); font-weight: 500; line-height: 1.3; text-align: left; cursor: pointer;
+  }
+  .msg-menu-item svg { flex: 0 0 auto; width: 20px; height: 20px; color: var(--text-muted); fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .msg-menu-item[data-key="reply"] svg { stroke-width: 1.8; }
+  .msg-menu-item .label { min-width: 0; overflow-wrap: anywhere; }
+  .msg-menu-item:active:not(:disabled), .msg-menu-item.pressed { background: var(--surface-2); }
+  .msg-menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
+  .msg-menu-item:focus-visible, .msg-menu-item.focused { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+  .msg-menu-item + .msg-menu-item::before { content: ""; position: absolute; top: 0; left: 16px; right: 16px; height: 1px; background: var(--menu-glass-border); pointer-events: none; }
+  .msg-menu .report-error {
+    width: auto; max-width: 100%; margin: 0; padding: 6px 16px 8px; border: 0; border-top: 1px solid var(--menu-glass-border);
+    border-radius: 0; background: transparent; color: var(--danger-ink); font-size: calc(12px * var(--fs)); line-height: 1.45;
+    font-weight: 600; white-space: normal; overflow-wrap: anywhere;
+  }
+  .msg-menu.scroll-demo { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+  .msg-menu.scroll-demo::-webkit-scrollbar { width: 4px; }
+  .msg-menu.scroll-demo::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 2px; }
+
+  /* ---------- Toast (mirror .ob-toast) ---------- */
+  .ob-toast {
+    position: absolute; left: 50%; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+    max-width: min(320px, calc(100% - 32px)); padding: 9px 13px; border-radius: 10px;
+    background: var(--surface-2); border: 1px solid var(--line-strong); color: var(--text);
+    font-size: calc(13px * var(--fs)); line-height: 1.45; text-align: center; z-index: 40; pointer-events: none;
+    animation: ob-toast-in 0.18s ease-out;
+  }
+  @keyframes ob-toast-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+  @media (prefers-reduced-motion: reduce) { .ob-toast { animation: none; } }
+
+  /* ---------- Spec section ---------- */
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px; }
+  .spec-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 14px 16px; }
+  .spec-card h3 { margin: 0 0 8px; font-size: 14px; }
+  .spec-card ul { margin: 0; padding-left: 18px; color: var(--text-muted); font-size: 12.5px; line-height: 1.7; }
+  .spec-card li { margin-bottom: 4px; }
+  .spec-table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 12.5px; }
+  .spec-table th, .spec-table td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  .spec-table th { background: var(--surface); font-weight: 650; color: var(--text); }
+  .spec-table td { color: var(--text-muted); }
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 图片消息复制（Copy image）<span>2027-01-02 · Hi-Fi · 33 帧</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">THEME</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" id="themeDark" aria-pressed="true">Dark</button>
+    <button type="button" id="themeLight" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">LANG</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button type="button" id="langZh" aria-pressed="true">中文</button>
+    <button type="button" id="langEn" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">TEXT</span>
+  <div class="seg" role="group" aria-label="Text size">
+    <button type="button" id="fs100" aria-pressed="true">100%</button>
+    <button type="button" id="fs200" aria-pressed="false">200%</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="hero-kicker">DESIGN · 2027-01-02 · 0.3.84 设计稿</div>
+    <h1><span class="zh">图片消息长按 → 复制图片（Copy image）</span><span class="en">Long-press a photo → Copy image</span></h1>
+    <p><span class="zh">图片消息（含带 caption 的图片与乐观 outbox 图片）的长按菜单新增独立项 <strong>Copy image / 复制图片</strong>，位于既有 Copy 之后、Info 之前：<code>Reply / Copy / Copy image / Info / Copy address</code>（入站 5 项；出站 4 项；outbox 图片 2 项）。仅图片消息显示；仅当气泡当前显示的图片已就绪时可点，未下载/下载中/失败/过期不可用一律禁用灰态。既有 Copy 语义不变（带 caption 图片复制 caption 文字，纯图仍禁用）。成功关闭菜单并弹 Toast；失败菜单内就地 alert。文本与语音消息菜单不变。</span><span class="en">Photo messages (including captioned photos and optimistic outbox photos) get a dedicated <strong>Copy image</strong> row right after Copy and before Info: <code>Reply / Copy / Copy image / Info / Copy address</code> (5 rows inbound, 4 outbound, 2 for outbox photos). Only photo messages show it, and it is enabled only when the photo the bubble is showing is ready; not-yet-downloaded, downloading, failed, expired or unavailable photos stay disabled. Copy keeps its text/caption meaning (captioned photos copy the caption; pure photos stay disabled). Success closes the menu with a toast; failure keeps the menu open with an inline alert. Text and voice menus are unchanged.</span></p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>390×844</strong> / 320×568 / 200% / 小视口</span>
+      <span class="meta-chip"><strong>184px</strong> · 5 项 248（实测 250）</span>
+      <span class="meta-chip"><strong>占位图片</strong> 内联 SVG 合成图（非真实照片）</span>
+      <span class="meta-chip"><strong>令牌</strong> 全部复用 styles.css，无新增 CSS 规则/主题令牌</span>
+      <span class="meta-chip"><strong>新 i18n 键</strong> <code>report.copyImage</code> / <code>imageCopied</code> / <code>imageCopyFailed</code></span>
+    </div>
+    <nav class="jump-nav" aria-label="Sections">
+      <a href="#sec-a"><span class="zh">A · 入站图片 5 项</span><span class="en">A · Inbound photo, 5 rows</span></a>
+      <a href="#sec-b"><span class="zh">B · 出站图片 4 项</span><span class="en">B · Outbound photo, 4 rows</span></a>
+      <a href="#sec-c"><span class="zh">C · Outbox 图片</span><span class="en">C · Outbox photo</span></a>
+      <a href="#sec-d"><span class="zh">D · 非图片不变</span><span class="en">D · Non-photo unchanged</span></a>
+      <a href="#sec-e"><span class="zh">E · 反馈</span><span class="en">E · Feedback</span></a>
+      <a href="#sec-f"><span class="zh">F · 信封门控</span><span class="en">F · Envelope gating</span></a>
+      <a href="#sec-g"><span class="zh">G · 焦点</span><span class="en">G · Focus</span></a>
+      <a href="#sec-i"><span class="zh">I · 规格</span><span class="en">I · Spec</span></a>
+    </nav>
+    <div class="rule-strip">
+      <div class="rule-chip"><strong><span class="zh">只在图片消息出现</span><span class="en">Photos only</span></strong><span><span class="zh">纯图与带 caption 图片都显示；文本、语音与 outbox 文本/语音不显示。</span><span class="en">Pure and captioned photos show it; text, voice and outbox text/voice do not.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">就绪才可点</span><span class="en">Ready means enabled</span></strong><span><span class="zh">与气泡同一份就绪判定；未就绪禁用灰态（opacity .4 + aria-disabled），仍占行位。</span><span class="en">Same readiness as the bubble; not ready is greyed out (opacity .4 + aria-disabled) and keeps its row.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">Copy 语义不变</span><span class="en">Copy unchanged</span></strong><span><span class="zh">带 caption 图片：Copy 复制文字、Copy image 复制图片；纯图 Copy 仍禁用。</span><span class="en">Captioned photo: Copy copies text, Copy image copies the photo; pure photo Copy stays disabled.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">显式导出 · 失败关闭</span><span class="en">Explicit export · fail closed</span></strong><span><span class="zh">只复制已揭示且已就绪的图片；信封无菜单、不下载、不 reveal；不写日志。</span><span class="en">Only revealed, ready photos; sealed messages have no menu, no download, no reveal; nothing is logged.</span></span></div>
+    </div>
+  </section>
+
+  <!-- ================= A · INBOUND PHOTO ================= -->
+  <section class="section" id="sec-a">
+    <h2><span class="zh">A · 入站图片 · 5 项菜单（对方消息）</span><span class="en">A · Inbound photo · 5-row menu (peer)</span></h2>
+    <p class="lede"><span class="zh">顺序固定 <code>Reply / Copy / Copy image / Info / Copy address</code>；菜单宽 184px（100%）、22px 圆角、第 2 行起分隔线。A1/A2 可交互：点 Copy image 关闭菜单并弹「图片已复制。」；点遮罩关闭菜单。</span><span class="en">Fixed order <code>Reply / Copy / Copy image / Info / Copy address</code>; 184px wide at 100%, 22px radius, dividers from the second row. A1/A2 are interactive: tapping Copy image closes the menu and shows “Image copied.”; tapping the scrim closes the menu.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="0" data-focus="reply" data-live="success" data-idx="a1">
+        <figcaption><span class="tag signal">A1</span><span class="zh">纯图 · 已就绪（可交互）</span><span class="en">Pure photo · ready (interactive)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">纯图：Copy 禁用、Copy image 可用；初始焦点 Reply。点 Copy image → 关闭菜单 + <code>.ob-toast[role=status]</code>「图片已复制。」；点遮罩关闭。第 3 项图标为新增 <code>CopyImageIcon</code>（复制方框 + 山与太阳）。</span><span class="en">Pure photo: Copy disabled, Copy image enabled; initial focus Reply. Tap Copy image → menu closes + <code>.ob-toast[role=status]</code> “Image copied.”; tap the scrim to close. Row 3 uses the new <code>CopyImageIcon</code> (copy frame + mountain and sun).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="1" data-focus="copy" data-live="success" data-idx="a2">
+        <figcaption><span class="tag signal">A2</span><span class="zh">带 caption · 已就绪（可交互）</span><span class="en">Captioned · ready (interactive)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">带 caption：Copy 复制 caption 文字（既有），Copy image 复制图片本身；两项都可点、互不影响。成功 Toast 为 <code>report.imageCopied</code>，不是 <code>messageCopied</code>。</span><span class="en">Captioned: Copy copies the caption text (existing), Copy image copies the photo itself; both are enabled and independent. Success toast is <code>report.imageCopied</code>, not <code>messageCopied</code>.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="downloading" data-caption="0" data-focus="reply" data-idx="a3">
+        <figcaption><span class="tag">A3</span><span class="zh">下载中 · Copy image 禁用</span><span class="en">Downloading · Copy image disabled</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">气泡骨架 + 进度；<code>downloads[previewId].phase === "downloading"</code> → Copy（纯图）与 Copy image 均禁用，<code>disabled</code> + <code>aria-disabled="true"</code>、<code>opacity: 0.4</code>。不因点按而触发下载。</span><span class="en">Bubble skeleton + progress; <code>downloads[previewId].phase === "downloading"</code> → Copy (pure photo) and Copy image are disabled with <code>disabled</code> + <code>aria-disabled="true"</code>, <code>opacity: 0.4</code>. Tapping never starts a download.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="failed" data-caption="1" data-focus="copy" data-idx="a4">
+        <figcaption><span class="tag">A4</span><span class="zh">加载失败 · 带 caption</span><span class="en">Load failed · captioned</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">气泡显示「图片加载失败。」+ Retry；Copy（caption）仍可用，Copy image 禁用。重试下载就绪后 Copy image 自动恢复可用。</span><span class="en">Bubble shows “Couldn’t load this photo.” + Retry; Copy (caption) stays enabled, Copy image is disabled. Once a retry lands the photo, Copy image becomes enabled.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="gone" data-caption="0" data-focus="reply" data-idx="a5">
+        <figcaption><span class="tag">A5</span><span class="zh">媒体已不可用 / 过期清除 · 禁用</span><span class="en">Media gone / expired · disabled</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">媒体已清除或过期不可用（<code>isMediaGone</code> / 状态缺失）：气泡「该媒体已不可用。」无 Retry；纯图 Copy 禁用，Copy image 禁用。菜单项不消失，仍占行位。</span><span class="en">Media cleared or expired (<code>isMediaGone</code> / missing state): bubble “This media is no longer available.” with no Retry; pure-photo Copy and Copy image are both disabled. The row stays in place.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="0" data-reply="0" data-focus="copyImage" data-idx="a6">
+        <figcaption><span class="tag">A6</span><span class="zh">消息已过期 · 图片仍就绪 · 初始焦点落在 Copy image</span><span class="en">Expired message · photo still ready · focus lands on Copy image</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">消息状态 <code>Expired</code>：Reply 禁用（既有）；纯图 Copy 禁用；Copy image 仍就绪可用 → 打开菜单时初始焦点落在首个可用项 Copy image。Info / Copy address 不变。</span><span class="en">Message status <code>Expired</code>: Reply disabled (existing); pure-photo Copy disabled; Copy image is still ready → the initial focus lands on the first enabled item, Copy image. Info / Copy address unchanged.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="1" data-focus="copyImage" data-fs="200" data-idx="a7">
+        <figcaption><span class="tag">A7</span><span class="zh">200% 字号 · 5 项</span><span class="en">200% text · 5 rows</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">行文字 16→32px、行高仍 48px（1.3×32≈41.6 &lt; 48），5 项仍 250px 高；菜单 <code>max-content</code> 随文案变宽（上限 vw−24），不截断、不横向溢出；上下空间不足时自动落到下方或夹紧。</span><span class="en">Row text 16→32px, rows stay 48px tall (1.3×32≈41.6 &lt; 48) so 5 rows stay 250px; the menu widens with its copy (<code>max-content</code>, capped at vw−24), never truncates or overflows sideways; it falls below or clamps when space is short.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="1" data-focus="copyImage" data-idx="a8">
+        <figcaption><span class="tag">A8</span><span class="zh">320px 窄屏 · 5 项</span><span class="en">320px narrow · 5 rows</span></figcaption>
+        <div class="phone narrow"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">320×568：菜单宽 <code>min(184, 320−24=296)=184</code>，水平夹紧 12–124；高 250px 放得下（可用高 544）。不横向溢出。</span><span class="en">320×568: menu width <code>min(184, 320−24=296)=184</code>, horizontal clamp 12–124; 250px tall fits in the 544px available height. No horizontal overflow.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="1" data-focus="copyImage" data-idx="a9">
+        <figcaption><span class="tag">A9</span><span class="zh">320px · 200% · 5 项</span><span class="en">320px · 200% · 5 rows</span></figcaption>
+        <div class="phone narrow"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">200% 下中文约 192px、英文约 259px ≤ 296px；行高仍 48px，5 项 250px；纵向放不下时夹紧 12px 并可内部滚动。不横向溢出。</span><span class="en">At 200% the menu is about 192px (zh) / 259px (en) ≤ 296px; rows stay 48px so 5 rows stay 250px; when height is short it clamps to 12px and scrolls internally. No horizontal overflow.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="1" data-focus="copyImage" data-tiny="1" data-context="0" data-idx="a10">
+        <figcaption><span class="tag">A10</span><span class="zh">小视口（可视高 240px）· 夹紧 + 内部滚动</span><span class="en">Small viewport (240px tall) · clamp + internal scroll</span></figcaption>
+        <div class="phone narrow"><div class="screen tiny"></div></div>
+        <p class="frame-note"><span class="zh"><code>max-height: vh − 24 = 216px</code> &lt; 内容 250px → 菜单夹紧 <code>top: 12px</code> 并 <code>overflow-y: auto</code>；可滚动到达 Copy address，不溢出屏幕（原型细滚动条仅演示）。</span><span class="en"><code>max-height: vh − 24 = 216px</code> &lt; 250px content → the menu clamps to <code>top: 12px</code> and scrolls with <code>overflow-y: auto</code>; Copy address stays reachable by scrolling and nothing leaves the screen (thin scrollbar is prototype-only).</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= B · OUTBOUND PHOTO ================= -->
+  <section class="section" id="sec-b">
+    <h2><span class="zh">B · 出站图片 · 4 项菜单（自己消息）</span><span class="en">B · Outbound photo · 4-row menu (own)</span></h2>
+    <p class="lede"><span class="zh">自己发出的已落库图片：<code>Reply / Copy / Copy image / Info</code>（无 Copy address）。就绪来源为本地 seed 或已就绪下载（<code>viewWithLocalCopy</code>）；纯图气泡透明无内边距（既有）。</span><span class="en">Your own persisted photo: <code>Reply / Copy / Copy image / Info</code> (no Copy address). Readiness comes from the local seed or a ready download (<code>viewWithLocalCopy</code>); pure-photo bubbles stay transparent with no padding (existing).</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="out" data-img="ready" data-caption="0" data-focus="reply" data-live="success" data-idx="b1">
+        <figcaption><span class="tag signal">B1</span><span class="zh">已落库出站图片 · 已就绪（可交互）</span><span class="en">Persisted outbound photo · ready (interactive)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">纯图：Copy 禁用、Copy image 可用；无 Copy address。就绪 = 本地 seed 或预览下载 ready；复制对象即气泡显示的同一文件。点 Copy image 可交互验证关闭 + Toast。</span><span class="en">Pure photo: Copy disabled, Copy image enabled; no Copy address. Ready = local seed or ready preview download; the copied file is the one the bubble shows. Tap Copy image to verify close + toast.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="out" data-img="gone" data-caption="0" data-focus="reply" data-idx="b2">
+        <figcaption><span class="tag">B2</span><span class="zh">出站图片 · 未就绪（不可用）</span><span class="en">Outbound photo · not ready (unavailable)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">发送方视图无 Retry；本地草稿被清扫且服务端副本不可用 → 气泡「该媒体已不可用。」；Copy 禁用、Copy image 禁用。</span><span class="en">The sender view has no Retry; when the local draft was swept and the server copy is unavailable → bubble “This media is no longer available.”; Copy and Copy image are both disabled.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="out" data-img="ready" data-caption="1" data-focus="copy" data-idx="b3">
+        <figcaption><span class="tag">B3</span><span class="zh">出站图片带 caption · 已就绪</span><span class="en">Outbound captioned photo · ready</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">带 caption 的青色气泡保留底色与内边距（既有）；Copy 复制 caption、Copy image 复制图片，两项都可用。</span><span class="en">A captioned cyan bubble keeps its fill and padding (existing); Copy copies the caption, Copy image copies the photo, both enabled.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="out" data-img="ready" data-caption="1" data-focus="copyImage" data-idx="b4">
+        <figcaption><span class="tag">B4</span><span class="zh">出站图片 · 200%</span><span class="en">Outbound photo · 200%</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">4 项 200px 估高（实测 202）；200% 文案变宽不折词，行高不变；不横向溢出。</span><span class="en">4 rows estimate 200px (measured 202); at 200% the copy widens without breaking words and rows keep their height; no horizontal overflow.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= C · OUTBOX PHOTO ================= -->
+  <section class="section" id="sec-c">
+    <h2><span class="zh">C · 乐观 outbox 图片 · 2 项菜单</span><span class="en">C · Optimistic outbox photo · 2-row menu</span></h2>
+    <p class="lede"><span class="zh">outbox 气泡只提供消息级动作：<code>Copy</code> +（仅图片）<code>Copy image</code>；无 Reply / Info / Copy address。outbox 图片的本地预览（<code>previewPath ?? source?.path</code>）已显示 → Copy image 可用；无预览则禁用。</span><span class="en">Outbox bubbles only offer message-level actions: <code>Copy</code> + (photos only) <code>Copy image</code>; no Reply / Info / Copy address. An outbox photo’s local preview (<code>previewPath ?? source?.path</code>) is already shown → Copy image is enabled; without a preview it is disabled.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-kind="image" data-outbox="sending" data-img="ready" data-caption="0" data-focus="copyImage" data-idx="c1">
+        <figcaption><span class="tag">C1</span><span class="zh">发送中 · 2 项 · 初始焦点 Copy image</span><span class="en">Sending · 2 rows · focus on Copy image</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">纯图：Copy 禁用、Copy image 可用；无分隔线之外的第二组；初始焦点落在首个可用项 Copy image。状态行「发送中…」不变。</span><span class="en">Pure photo: Copy disabled, Copy image enabled; initial focus lands on the first enabled item, Copy image. The “Sending…” status row is unchanged.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-outbox="failed" data-img="ready" data-caption="0" data-focus="reply" data-idx="c2">
+        <figcaption><span class="tag">C2</span><span class="zh">发送失败待重试 · 2 项</span><span class="en">Failed, retry pending · 2 rows</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">气泡左侧独立 Retry（44px）；状态行失败文案；本地预览仍在 → Copy image 可用。重试发送不影响复制。</span><span class="en">Independent Retry left of the bubble (44px); failure status row; the local preview still exists → Copy image stays enabled. Retrying the send does not affect copying.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-outbox="sending" data-img="ready" data-caption="1" data-focus="copy" data-idx="c3">
+        <figcaption><span class="tag">C3</span><span class="zh">outbox 图片带 caption · Copy 与 Copy image 都可用</span><span class="en">Captioned outbox photo · both enabled</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">Copy 复制 <code>item.text</code>（caption）；Copy image 复制本地预览文件；成功各自使用既有 / 新增 Toast。</span><span class="en">Copy copies <code>item.text</code> (caption); Copy image copies the local preview file; each uses its own toast on success.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="voice" data-outbox="sending" data-img="ready" data-caption="1" data-focus="copy" data-idx="c4">
+        <figcaption><span class="tag">C4</span><span class="zh">outbox 语音 · 仅 Copy 1 项（无 Copy image）</span><span class="en">Outbox voice · Copy only, 1 row (no Copy image)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">非图片 outbox：菜单与现状完全一致，仅 Copy 1 项（56px 估高 / 58px 实测）；不显示 Copy image。</span><span class="en">Non-photo outbox: the menu is unchanged — Copy only (56px estimate / 58px measured); no Copy image.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= D · NON-PHOTO UNCHANGED ================= -->
+  <section class="section" id="sec-d">
+    <h2><span class="zh">D · 非图片消息菜单不变</span><span class="en">D · Non-photo menus unchanged</span></h2>
+    <p class="lede"><span class="zh">文本与语音消息不出现 Copy image：入站 4 项、出站 3 项（0.3.82 现状），顺序与高度不变。</span><span class="en">Text and voice messages never show Copy image: 4 rows inbound, 3 outbound (0.3.82 state), with the same order and heights.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-kind="text" data-dir="in" data-caption="1" data-focus="reply" data-idx="d1">
+        <figcaption><span class="tag">D1</span><span class="zh">入站文本 · 4 项</span><span class="en">Inbound text · 4 rows</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">Reply / Copy / Info / Copy address；无 Copy image。</span><span class="en">Reply / Copy / Info / Copy address; no Copy image.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="text" data-dir="out" data-caption="1" data-focus="reply" data-idx="d2">
+        <figcaption><span class="tag">D2</span><span class="zh">出站文本 · 3 项</span><span class="en">Outbound text · 3 rows</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">Reply / Copy / Info；无 Copy address、无 Copy image。</span><span class="en">Reply / Copy / Info; no Copy address, no Copy image.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="voice" data-dir="in" data-caption="1" data-focus="reply" data-idx="d3">
+        <figcaption><span class="tag">D3</span><span class="zh">入站语音 · 4 项</span><span class="en">Inbound voice · 4 rows</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">语音消息不显示 Copy image；Copy 按 caption（有 caption 可用），菜单 4 项不变。</span><span class="en">Voice messages never show Copy image; Copy follows the caption (enabled when present) and the menu keeps 4 rows.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="voice" data-dir="out" data-caption="1" data-focus="reply" data-idx="d4">
+        <figcaption><span class="tag">D4</span><span class="zh">出站语音 · 3 项</span><span class="en">Outbound voice · 3 rows</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">Reply / Copy / Info；无 Copy image。</span><span class="en">Reply / Copy / Info; no Copy image.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= E · FEEDBACK ================= -->
+  <section class="section" id="sec-e">
+    <h2><span class="zh">E · 成功 Toast 与失败 alert</span><span class="en">E · Success toast and failure alert</span></h2>
+    <p class="lede"><span class="zh">成功：关闭菜单并显示既有 <code>.ob-toast[role=status]</code>「图片已复制。」；失败：菜单保持打开、列表下方就地 <code>.msg-menu .report-error[role=alert]</code>「复制图片失败。」，不弹 Toast、焦点留在 Copy image。</span><span class="en">Success: close the menu and show the existing <code>.ob-toast[role=status]</code> “Image copied.”; failure: keep the menu open and show an inline <code>.msg-menu .report-error[role=alert]</code> “Couldn’t copy this image.” below the list — no toast, focus stays on Copy image.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="1" data-menu="closed" data-toast="1" data-focus="" data-idx="e1">
+        <figcaption><span class="tag signal">E1</span><span class="zh">成功：菜单关闭 + Toast</span><span class="en">Success: menu closed + toast</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">壳命令成功后关闭菜单、焦点回原气泡（<code>preventScroll</code>），显示 <code>report.imageCopied</code>：「图片已复制。」/ “Image copied.”；<code>role="status"</code> <code>aria-live="polite"</code>，不阻挡点击。</span><span class="en">After the shell command succeeds the menu closes, focus returns to the bubble (<code>preventScroll</code>) and <code>report.imageCopied</code> shows: “Image copied.” with <code>role="status"</code> <code>aria-live="polite"</code> and no pointer capture.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="1" data-error="1" data-focus="copyImage" data-idx="e2">
+        <figcaption><span class="tag signal">E2</span><span class="zh">失败：菜单保持打开 + 就地 alert</span><span class="en">Failure: menu stays open + inline alert</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">命令返回 false / 异常 / 路径校验失败 → <code>role="alert</code>「复制图片失败。」/ “Couldn’t copy this image.”；不关闭菜单、不弹 Toast、不写日志；可再次点击重试。卡片增高约 32px 后重测定位。</span><span class="en">Command returns false / throws / path check fails → <code>role="alert"</code> “Couldn’t copy this image.”; the menu stays open, no toast, nothing logged; tap again to retry. The card grows ~32px and is re-measured.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="1" data-error="1" data-focus="copyImage" data-idx="e3">
+        <figcaption><span class="tag">E3</span><span class="zh">失败 alert · 200%</span><span class="en">Failure alert · 200%</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">200% 下错误行 12→24px、<code>overflow-wrap: anywhere</code> 换行，卡片增高并保持在视口内（必要时内部滚动）。</span><span class="en">At 200% the error line is 24px and wraps with <code>overflow-wrap: anywhere</code>; the card grows and stays inside the viewport (scrolling internally if needed).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="1" data-error="1" data-focus="copyImage" data-idx="e4">
+        <figcaption><span class="tag">E4</span><span class="zh">失败 alert · 320px</span><span class="en">Failure alert · 320px</span></figcaption>
+        <div class="phone narrow"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">320px 宽下错误行限宽换行、不撑破菜单；菜单仍夹紧 12px 边距。</span><span class="en">At 320px the error line wraps within the menu width; the menu still clamps to 12px margins.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= F · ENVELOPE GATING ================= -->
+  <section class="section" id="sec-f">
+    <h2><span class="zh">F · 自动解密关闭 · 信封门控</span><span class="en">F · Auto-decrypt off · envelope gating</span></h2>
+    <p class="lede"><span class="zh">信封未揭示不渲染 <code>.msg</code> 气泡、不响应长按/右键、不弹菜单、不显示 Copy image、不触发下载或自动 reveal；手动 reveal 后按图片是否就绪决定 Copy image 可点或禁用。</span><span class="en">An unrevealed envelope renders no <code>.msg</code> bubble, ignores long-press/right-click, shows no menu and no Copy image, and never downloads or auto-reveals; after a manual reveal, Copy image is enabled or disabled by photo readiness.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-sealed="1" data-menu="closed" data-focus="" data-idx="f1">
+        <figcaption><span class="tag">F1</span><span class="zh">sealed 未揭示 · 无菜单</span><span class="en">Sealed, unrevealed · no menu</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">信封气泡「加密消息 / 点按显示」；无 <code>.msg</code> 气泡 → 长按无响应、无菜单、无 Copy image；不触发图片下载、不自动 reveal。</span><span class="en">Envelope bubble “Encrypted message / Tap to show”; there is no <code>.msg</code> bubble → long-press does nothing, no menu, no Copy image; no photo download and no auto-reveal.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-revealed="1" data-img="ready" data-caption="1" data-focus="reply" data-idx="f2">
+        <figcaption><span class="tag">F2</span><span class="zh">reveal 后图片已就绪 · 5 项</span><span class="en">Revealed, photo ready · 5 rows</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">用户点按信封 reveal 后显示图片气泡；图片缓存/seed 已就绪 → 菜单 5 项且 Copy image 可用。</span><span class="en">After the user taps to reveal, the photo bubble shows; with the photo cached/seeded the menu has 5 rows and Copy image is enabled.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-revealed="1" data-img="downloading" data-caption="1" data-focus="reply" data-idx="f3">
+        <figcaption><span class="tag">F3</span><span class="zh">reveal 后图片未就绪 · Copy image 禁用</span><span class="en">Revealed, photo not ready · Copy image disabled</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">reveal 后图片仍在下载：菜单 5 项，Copy（caption）可用、Copy image 禁用；就绪后自动恢复可点。</span><span class="en">After reveal the photo is still downloading: 5 rows, Copy (caption) enabled, Copy image disabled; it enables once ready.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= G · FOCUS ================= -->
+  <section class="section" id="sec-g">
+    <h2><span class="zh">G · 焦点与键盘</span><span class="en">G · Focus &amp; keyboard</span></h2>
+    <p class="lede"><span class="zh">菜单 <code>role="dialog"</code> 包裹 <code>role="menu"</code>；初始焦点落在首个可用 <code>role="menuitem"</code>（禁用项不可聚焦、不进入 ↑/↓ 循环）；焦点环 2px <code>--focus-ring</code>、offset −2px；Esc 关闭并回焦原气泡。</span><span class="en">The <code>role="dialog"</code> wraps <code>role="menu"</code>; initial focus lands on the first enabled <code>role="menuitem"</code> (disabled rows are not focusable and skipped by ↑/↓); the ring is 2px <code>--focus-ring</code>, offset −2px; Esc closes and refocuses the bubble.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="0" data-focus="reply" data-idx="g1">
+        <figcaption><span class="tag">G1</span><span class="zh">入站图片 5 项 · 初始焦点 Reply</span><span class="en">Inbound photo, 5 rows · focus on Reply</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">打开菜单后 rAF 聚焦首个可用项 Reply；↓ 依次 Copy（禁用跳过）、Copy image、Info、Copy address，循环。</span><span class="en">After opening, rAF focuses the first enabled item Reply; ↓ walks Copy (disabled, skipped), Copy image, Info, Copy address and wraps.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="in" data-img="ready" data-caption="0" data-reply="0" data-focus="copyImage" data-idx="g2">
+        <figcaption><span class="tag">G2</span><span class="zh">纯图 Expired · 初始焦点 Copy image</span><span class="en">Pure photo, expired · focus on Copy image</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">Reply 禁用、Copy 禁用 → 首个可用项为 Copy image；读屏按顺序朗读每项名称与 disabled 状态。</span><span class="en">Reply and Copy are disabled → the first enabled item is Copy image; screen readers announce each label and its disabled state.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-dir="out" data-img="ready" data-caption="0" data-focus="copyImage" data-idx="g3">
+        <figcaption><span class="tag">G3</span><span class="zh">出站图片 4 项 · ↓ 移到 Copy image</span><span class="en">Outbound photo, 4 rows · ↓ to Copy image</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">初始焦点 Reply；↓ 跳过禁用的 Copy 落到 Copy image；Enter/Space 触发复制。</span><span class="en">Initial focus Reply; ↓ skips the disabled Copy and lands on Copy image; Enter/Space triggers the copy.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-kind="image" data-outbox="sending" data-img="ready" data-caption="0" data-focus="copyImage" data-idx="g4">
+        <figcaption><span class="tag">G4</span><span class="zh">outbox 图片 2 项 · 初始焦点 Copy image</span><span class="en">Outbox photo, 2 rows · focus on Copy image</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">Copy 禁用（纯图）→ 初始焦点 Copy image；Esc 关闭并回焦 outbox 气泡。</span><span class="en">Copy is disabled (pure photo) → initial focus Copy image; Esc closes and refocuses the outbox bubble.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= I · SPEC ================= -->
+  <section class="section" id="sec-i">
+    <h2><span class="zh">I · 规格摘要与令牌</span><span class="en">I · Spec summary &amp; tokens</span></h2>
+    <div class="spec-grid">
+      <div class="spec-card">
+        <h3><span class="zh">顺序与项数</span><span class="en">Order &amp; row count</span></h3>
+        <ul>
+          <li><span class="zh">固定顺序：Reply → Copy → <strong>Copy image</strong> → Info →（仅入站已落库）Copy address。</span><span class="en">Fixed order: Reply → Copy → <strong>Copy image</strong> → Info → (inbound persisted only) Copy address.</span></li>
+          <li><span class="zh">项数：入站图片 5 / 出站图片 4 / outbox 图片 2；入站文本·语音 4 / 出站文本·语音 3 / outbox 文本·语音 1。</span><span class="en">Rows: inbound photo 5 / outbound photo 4 / outbox photo 2; inbound text·voice 4 / outbound text·voice 3 / outbox text·voice 1.</span></li>
+          <li><span class="zh">估高 <code>n × 48 + 8</code>：5 项 248（实测 250）、4 项 200（202）、2 项 104（106）、1 项 56（58）；失败 alert 约 +32。</span><span class="en">Estimate <code>n × 48 + 8</code>: 5 rows 248 (measured 250), 4 rows 200 (202), 2 rows 104 (106), 1 row 56 (58); failure alert adds ~32.</span></li>
+          <li><span class="zh"><code>messageMenuItemCount</code>：已落库 <code>(in ? 4 : 3) + (isImage ? 1 : 0)</code>；outbox <code>1 + (kind === "image" ? 1 : 0)</code>。</span><span class="en"><code>messageMenuItemCount</code>: persisted <code>(in ? 4 : 3) + (isImage ? 1 : 0)</code>; outbox <code>1 + (kind === "image" ? 1 : 0)</code>.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">就绪与禁用</span><span class="en">Readiness &amp; disabled</span></h3>
+        <ul>
+          <li><span class="zh">已落库图片就绪 = <code>viewWithLocalCopy(downloads[previewId], seed)?.phase === "ready"</code>（<code>previewId = previewMediaId ?? mediaId</code>；<code>seed</code> 受 <code>staleSeeds</code> 约束）——与气泡同一状态。</span><span class="en">Persisted photo ready = <code>viewWithLocalCopy(downloads[previewId], seed)?.phase === "ready"</code> (<code>previewId = previewMediaId ?? mediaId</code>; <code>seed</code> gated by <code>staleSeeds</code>) — the same state the bubble uses.</span></li>
+          <li><span class="zh">outbox 图片就绪 = <code>previewPath ?? source?.path</code> 非空。</span><span class="en">Outbox photo ready = <code>previewPath ?? source?.path</code> is non-empty.</span></li>
+          <li><span class="zh">未就绪 / 下载中 / 失败 / 过期不可用：<code>disabled</code> + <code>aria-disabled="true"</code> + <code>opacity: 0.4</code>，仍占行位，无原因文案。</span><span class="en">Not ready / downloading / failed / expired-gone: <code>disabled</code> + <code>aria-disabled="true"</code> + <code>opacity: 0.4</code>, row kept, no reason copy.</span></li>
+          <li><span class="zh">点按不触发下载、不打开查看器、不 reveal、不写日志。</span><span class="en">Tapping never downloads, opens the viewer, reveals or logs.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">反馈</span><span class="en">Feedback</span></h3>
+        <ul>
+          <li><span class="zh">成功：关菜单（回焦原气泡）+ <code>.ob-toast[role=status]</code>「图片已复制。」/ “Image copied.”（<code>report.imageCopied</code>）。</span><span class="en">Success: close menu (refocus bubble) + <code>.ob-toast[role=status]</code> “Image copied.” (<code>report.imageCopied</code>).</span></li>
+          <li><span class="zh">失败：菜单不关 + <code>.msg-menu .report-error[role=alert]</code>「复制图片失败。」/ “Couldn’t copy this image.”（<code>report.imageCopyFailed</code>），无 Toast，焦点留在 Copy image。</span><span class="en">Failure: menu stays open + <code>.msg-menu .report-error[role=alert]</code> “Couldn’t copy this image.” (<code>report.imageCopyFailed</code>), no toast, focus stays on Copy image.</span></li>
+          <li><span class="zh">在途防重入，不显示 spinner、不置灰整行；壳命令失败关闭。</span><span class="en">In-flight guard, no spinner and no whole-row dimming; the shell command fails closed.</span></li>
+          <li><span class="zh">Copy 语义不变：带 caption 图片 Copy 复制文字、纯图 Copy 仍禁用。</span><span class="en">Copy is unchanged: captioned photos copy text, pure photos keep Copy disabled.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">平台与隐私</span><span class="en">Platform &amp; privacy</span></h3>
+        <ul>
+          <li><span class="zh">壳命令 <code>clipboard_write_image({ path, mime })</code> → 布尔；iOS <code>UIPasteboard</code> + <code>localOnly: true</code>（不随通用剪贴板同步）；Android <code>ClipData.newUri</code> + 既有 FileProvider + 独立 clipboard staging（不进相册/MediaStore、不依赖 <code>received/</code>）。</span><span class="en">Shell command <code>clipboard_write_image({ path, mime })</code> → boolean; iOS <code>UIPasteboard</code> + <code>localOnly: true</code> (no Universal Clipboard); Android <code>ClipData.newUri</code> + existing FileProvider + separate clipboard staging (never MediaStore, not tied to <code>received/</code>).</span></li>
+          <li><span class="zh">Android staging 随锁屏/退出/擦除清除：复制后锁屏再粘贴会失败，解锁后重新复制即可（有意）。</span><span class="en">Android staging is cleared on lock/logout/erase: pasting after a lock fails; unlock and copy again (intentional).</span></li>
+          <li><span class="zh">无新权限、无服务端/契约/内核改动、无新明文落盘、不自动清剪贴板。</span><span class="en">No new permissions, no server/contract/kernel change, no new plaintext on disk, no clipboard auto-clear.</span></li>
+          <li><span class="zh">只复制已揭示且已就绪的图片；信封态无菜单、不下载、不 reveal。</span><span class="en">Only revealed, ready photos are copied; sealed messages have no menu, no download, no reveal.</span></li>
+        </ul>
+      </div>
+    </div>
+    <table class="spec-table">
+      <thead>
+        <tr><th><span class="zh">场景</span><span class="en">Scenario</span></th><th><span class="zh">宽度</span><span class="en">Width</span></th><th><span class="zh">高度（5 项）</span><span class="en">Height (5 rows)</span></th><th><span class="zh">结论</span><span class="en">Result</span></th></tr>
+      </thead>
+      <tbody>
+        <tr><td><span class="zh">390×844 · 100%</span><span class="en">390×844 · 100%</span></td><td>184px</td><td>250px</td><td><span class="zh">上方优先 / 下方回退 / 12px 夹紧</span><span class="en">Above first, below fallback, 12px clamp</span></td></tr>
+        <tr><td><span class="zh">320×568 · 100%</span><span class="en">320×568 · 100%</span></td><td>184px</td><td>250px</td><td><span class="zh">放得下，不横向溢出</span><span class="en">Fits, no horizontal overflow</span></td></tr>
+        <tr><td><span class="zh">200%（zh / en）</span><span class="en">200% (zh / en)</span></td><td><span class="zh">约 192 / 259px（≤ vw−24）</span><span class="en">~192 / 259px (≤ vw−24)</span></td><td>250px</td><td><span class="zh">行高仍 48px，不截断</span><span class="en">Rows stay 48px, never truncated</span></td></tr>
+        <tr><td><span class="zh">320×568 · 200%</span><span class="en">320×568 · 200%</span></td><td><span class="zh">约 192 / 259px ≤ 296</span><span class="en">~192 / 259px ≤ 296</span></td><td>250px</td><td><span class="zh">不横向溢出</span><span class="en">No horizontal overflow</span></td></tr>
+        <tr><td><span class="zh">可视高 240px（小视口 / 键盘）</span><span class="en">240px visible height (small viewport / keyboard)</span></td><td>184px</td><td><span class="zh">max-height 216px，内部滚动</span><span class="en">max-height 216px, internal scroll</span></td><td><span class="zh">夹紧 top 12px，末项可滚动到达</span><span class="en">Clamped at top 12px; last row reachable</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var THEME = "dark";
+  var LANG = "zh";
+  var FS = "1";
+
+  function L(zh, en) { return LANG === "zh" ? zh : en; }
+  function T(zh, en) { return '<span class="zh">' + zh + '</span><span class="en">' + en + '</span>'; }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function photoUri(a, b, c, variant) {
+    var shapes = variant === 1
+      ? '<circle cx="86" cy="30" r="12" fill="' + c + '" opacity=".9"/><path d="M0 92 L34 58 L60 82 L84 62 L120 96 L120 120 L0 120 Z" fill="' + c + '" opacity=".42"/><path d="M0 104 L30 84 L56 100 L90 78 L120 104 L120 120 L0 120 Z" fill="' + c + '" opacity=".3"/>'
+      : variant === 2
+        ? '<circle cx="34" cy="34" r="14" fill="' + c + '" opacity=".85"/><path d="M0 96 L40 54 L70 84 L96 60 L120 88 L120 120 L0 120 Z" fill="' + c + '" opacity=".5"/><path d="M0 108 L120 108 L120 120 L0 120 Z" fill="' + c + '" opacity=".35"/>'
+        : '<circle cx="60" cy="42" r="18" fill="' + c + '" opacity=".8"/><path d="M0 110 L36 76 L60 96 L86 70 L120 102 L120 120 L0 120 Z" fill="' + c + '" opacity=".45"/>';
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="' + a + '"/><stop offset="1" stop-color="' + b + '"/></linearGradient></defs><rect width="120" height="120" fill="url(#g)"/>' + shapes + '</svg>';
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
+  var PHOTO = {
+    1: photoUri("#1d4e5c", "#0b2233", "#f6c177", 1),
+    2: photoUri("#284a7a", "#101c36", "#9ad7ff", 2),
+    3: photoUri("#1f5a48", "#0c231e", "#b7f0d6", 3)
+  };
+
+  var ICON = {
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7"/></svg>',
+    send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M6.5 9.5 12 4l5.5 5.5"/></svg>',
+    reply: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a7 7 0 0 1 7 7v-1"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+    copyImage: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"/><circle cx="12.4" cy="12.4" r="1.15"/><path d="m10.5 17.4 2.3-2.3 1.7 1.7 1-1 2 2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+    info: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r="0.9" fill="currentColor" stroke="none"/></svg>',
+    address: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>',
+    photo: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-5 4 4 2.5-2.5L20 17"/></svg>',
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>',
+    spinner: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>',
+    fail: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg>'
+  };
+
+  var S = {
+    peerName: function () { return T("小满", "Mia"); },
+    peerInitial: function () { return L("满", "M"); },
+    you: function () { return T("您", "You"); },
+    menuTitle: function () { return L("消息", "Message"); },
+    reply: function () { return T("回复", "Reply"); },
+    copy: function () { return T("复制", "Copy"); },
+    copyImage: function () { return T("复制图片", "Copy image"); },
+    info: function () { return T("信息", "Info"); },
+    copyAddress: function () { return T("复制地址", "Copy address"); },
+    imageCopied: function () { return T("图片已复制。", "Image copied."); },
+    imageCopyFailed: function () { return T("复制图片失败。", "Couldn’t copy this image."); },
+    photo: function () { return T("图片", "Photo"); },
+    voice: function () { return T("语音", "Voice"); },
+    voiceCaption: function () { return T("海边风声", "Ocean breeze"); },
+    captionCoast: function () { return T("海湾落日", "Sunset over the bay"); },
+    contextPeer: function () { return T("今晚的海边真好看。", "The coast looks lovely tonight."); },
+    contextMine: function () { return T("刚拍的照片，看看？", "Just took this — look?"); },
+    textMine: function () { return T("明天一起去看海吗？", "Want to hit the beach tomorrow?"); },
+    textPeer: function () { return T("好呀，下午三点见。", "Sure, see you at three."); },
+    textMine2: function () { return T("收到，明天见。", "Got it, see you tomorrow."); },
+    sending: function () { return T("发送中…", "Sending…"); },
+    outboxImageFailed: function () { return T("图片发送失败，请重试。", "Couldn’t send the photo. Try again."); },
+    outboxVoiceFailed: function () { return T("语音发送失败，请重试。", "Couldn’t send the voice message. Try again."); },
+    retry: function () { return T("重试", "Retry"); },
+    mediaLoadFailed: function () { return T("图片加载失败。", "Couldn’t load this photo."); },
+    mediaUnavailable: function () { return T("该媒体已不可用。", "This media is no longer available."); },
+    downloadProgress: function (p) { return L("正在下载 " + p + "…", "Downloading " + p + "…"); },
+    envelopeTitle: function () { return T("加密消息", "Encrypted message"); },
+    envelopeSub: function () { return T("点按显示", "Tap to show"); },
+    sent: function () { return T("已发送", "Sent"); },
+    delivered: function () { return T("已送达", "Delivered"); },
+    expired: function () { return T("已过期", "Expired"); },
+    draftPlaceholder: function () { return T("输入消息…", "Message…"); },
+    send: function () { return L("发送", "Send"); }
+  };
+
+  function chatHead() {
+    return '<div class="chat-head">' +
+      '<button class="icon-btn" type="button" aria-label="' + esc(L("返回", "Back")) + '" data-act="noop">' + ICON.back + '</button>' +
+      '<span class="chat-avatar" aria-hidden="true">' + S.peerInitial() + '</span>' +
+      '<div class="chat-head-text"><span class="chat-head-name">' + S.peerName() + '</span><span class="chat-head-sub mono">KL1QYP…7X9F2</span></div>' +
+      '</div>';
+  }
+
+  function composer() {
+    return '<div class="composer"><div class="composer-pill">' + S.draftPlaceholder() + '</div>' +
+      '<button class="composer-send" type="button" aria-label="' + esc(S.send()) + '" data-act="noop">' + ICON.send + '</button></div>';
+  }
+
+  function imageBody(img) {
+    if (img === "ready") {
+      return '<div class="msg-media"><img class="media-bubble-image" src="' + PHOTO[1] + '" alt="' + esc(L("图片", "Photo")) + '"></div>';
+    }
+    if (img === "downloading") {
+      return '<div class="msg-media msg-media-pending" aria-busy="true"><span class="msg-media-skeleton"></span><span class="hint">' + S.downloadProgress("42%") + '</span></div>';
+    }
+    if (img === "failed") {
+      return '<div class="msg-media-failed"><span class="hint">' + S.mediaLoadFailed() + '</span><button class="ghost" type="button" data-act="noop">' + S.retry() + '</button></div>';
+    }
+    return '<div class="msg-media-failed"><span class="hint">' + S.mediaUnavailable() + '</span></div>';
+  }
+
+  function voiceBody() {
+    return '<div class="msg-voice"><span class="voice-play" aria-hidden="true">' + ICON.play + '</span><span class="voice-dur">0:12</span></div>';
+  }
+
+  function captionBlock(frame) {
+    if (frame.dataset.caption !== "1") return "";
+    var kind = frame.dataset.kind || "image";
+    var text = kind === "voice" ? S.voiceCaption() : S.captionCoast();
+    return '<div class="body msg-caption">' + text + '</div>';
+  }
+
+  function bubbleInner(frame) {
+    var kind = frame.dataset.kind || "image";
+    if (kind === "image") return imageBody(frame.dataset.img || "ready") + captionBlock(frame);
+    if (kind === "voice") return voiceBody() + captionBlock(frame);
+    return '<div class="body">' + (frame.dataset.dir === "out" ? S.textMine() : S.textPeer()) + '</div>';
+  }
+
+  function metaRow(kind, out) {
+    var time = '<span class="msg-time">14:32</span>';
+    if (!out) return '<div class="msg-meta">' + time + '</div>';
+    var status = kind === "image" ? S.sent() : S.delivered();
+    return '<div class="msg-meta">' + time + '<span class="msg-status">' + status + '</span></div>';
+  }
+
+  function targetRow(frame) {
+    var kind = frame.dataset.kind || "image";
+    var dir = frame.dataset.dir || "in";
+    var reply = frame.dataset.reply !== "0";
+    var meta = "";
+    if (kind === "text") {
+      meta = dir === "out" ? '<span class="msg-status">' + (reply ? S.delivered() : S.expired()) + '</span>' : "";
+    } else if (!reply) {
+      meta = '<span class="msg-status">' + S.expired() + '</span>';
+    } else if (dir === "out") {
+      meta = '<span class="msg-status">' + (kind === "image" ? S.sent() : S.delivered()) + '</span>';
+    }
+    var inner = frame.dataset.sealed === "1"
+      ? '<strong>' + S.envelopeTitle() + '</strong><span>' + S.envelopeSub() + '</span>'
+      : bubbleInner(frame);
+    var cls = "msg " + dir + " tail" + (frame.dataset.sealed === "1" ? " msg-envelope" : "");
+    var anchor = frame.dataset.sealed === "1" ? "" : ' data-anchor="1" tabindex="0"';
+    return '<div class="msg-row ' + dir + '"><div class="' + cls + '"' + anchor + '>' + inner + '</div>' +
+      '<div class="msg-meta"><span class="msg-time">14:32</span>' + meta + '</div></div>';
+  }
+
+  function outboxRow(frame) {
+    var kind = frame.dataset.kind || "image";
+    var state = frame.dataset.outbox || "sending";
+    var failed = state === "failed";
+    var retry = failed ? '<button class="ghost msg-retry" type="button" data-act="noop">' + S.retry() + '</button>' : "";
+    var label = failed
+      ? (kind === "voice" ? S.outboxVoiceFailed() : S.outboxImageFailed())
+      : S.sending();
+    var icon = failed ? ICON.fail : ICON.spinner;
+    var statusCls = failed ? "failed" : "sending";
+    var inner = kind === "voice" ? voiceBody() + captionBlock(frame) : imageBody(frame.dataset.img || "ready") + captionBlock(frame);
+    return '<div class="msg-row me outbox-row">' +
+      '<div class="msg-line">' + retry + '<div class="msg me tail" data-anchor="1" tabindex="0">' + inner + '</div></div>' +
+      '<div class="msg-meta"><span class="msg-time">14:34</span><span class="msg-status ' + statusCls + '"><span class="status-text">' + label + '</span>' + icon + '</span></div>' +
+      '</div>';
+  }
+
+  function menuSpec(frame) {
+    var kind = frame.dataset.kind || "image";
+    var outbox = !!frame.dataset.outbox;
+    var dir = frame.dataset.dir || "in";
+    var caption = frame.dataset.caption === "1";
+    var reply = frame.dataset.reply !== "0";
+    var ready = (frame.dataset.img || "ready") === "ready";
+    var copyText = kind === "text" ? true : caption;
+    var items = [];
+    if (!outbox) items.push({ key: "reply", label: S.reply(), icon: "reply", disabled: !reply });
+    items.push({ key: "copy", label: S.copy(), icon: "copy", disabled: !copyText });
+    if (kind === "image") items.push({ key: "copyImage", label: S.copyImage(), icon: "copyImage", disabled: !ready });
+    if (!outbox) items.push({ key: "info", label: S.info(), icon: "info", disabled: false });
+    if (!outbox && dir === "in") items.push({ key: "address", label: S.copyAddress(), icon: "address", disabled: false });
+    return items;
+  }
+
+  function menuHtml(frame) {
+    var items = menuSpec(frame);
+    var wantFocus = frame.dataset.focus || "";
+    var firstEnabled = "";
+    for (var i = 0; i < items.length; i++) {
+      if (!items[i].disabled) { firstEnabled = items[i].key; break; }
+    }
+    var focusKey = wantFocus && wantFocus !== "none" ? wantFocus : firstEnabled;
+    var focusedValid = false;
+    for (var j = 0; j < items.length; j++) {
+      if (items[j].key === focusKey && !items[j].disabled) focusedValid = true;
+    }
+    if (!focusedValid) focusKey = firstEnabled;
+    var rows = "";
+    for (var k = 0; k < items.length; k++) {
+      var it = items[k];
+      var focused = it.key === focusKey && !it.disabled;
+      rows += '<button class="msg-menu-item' + (focused ? " focused" : "") + '" type="button" role="menuitem" data-key="' + it.key + '" data-act="' +
+        (it.disabled ? "noop" : (it.key === "copyImage" ? "copy-image" : "noop")) + '"' +
+        (it.disabled ? ' disabled aria-disabled="true"' : "") + '>' + ICON[it.icon] + '<span class="label">' + it.label + '</span></button>';
+    }
+    var error = frame.dataset.error === "1"
+      ? '<p class="report-error" role="alert">' + S.imageCopyFailed() + '</p>'
+      : "";
+    var title = esc(S.menuTitle());
+    return '<div class="msg-menu-layer" role="presentation">' +
+      '<div class="msg-menu" role="dialog" aria-modal="true" aria-label="' + title + '" data-anchor-menu="1">' +
+      '<div class="msg-menu-list" role="menu" aria-label="' + title + '">' + rows + '</div>' + error +
+      '</div></div>';
+  }
+
+  function chatPage(frame) {
+    var dir = frame.dataset.dir || "in";
+    var outbox = !!frame.dataset.outbox;
+    var kind = frame.dataset.kind || "image";
+    var context = frame.dataset.context !== "0";
+    var html = '<div class="page chat-page">' + chatHead() + '<div class="content messages">';
+    if (outbox) {
+      if (context) {
+        html += '<div class="msg-row them"><div class="msg them tail"><div class="body">' + S.contextPeer() + '</div></div><div class="msg-meta"><span class="msg-time">14:30</span></div></div>';
+      }
+      html += outboxRow(frame);
+    } else if (dir === "in") {
+      if (context) {
+        html += '<div class="msg-row me"><div class="msg me tail"><div class="body">' + S.contextMine() + '</div></div><div class="msg-meta"><span class="msg-time">14:30</span><span class="msg-status">' + S.delivered() + '</span></div></div>';
+      }
+      html += targetRow(frame);
+    } else {
+      if (context) {
+        html += '<div class="msg-row them"><div class="msg them tail"><div class="body">' + S.contextPeer() + '</div></div><div class="msg-meta"><span class="msg-time">14:30</span></div></div>';
+      }
+      html += targetRow(frame);
+    }
+    html += '</div>' + composer();
+    if (frame.dataset.menu !== "closed" && frame.dataset.sealed !== "1") {
+      html += menuHtml(frame);
+    }
+    if (frame.dataset.toast === "1") {
+      html += '<div class="ob-toast" role="status" aria-live="polite">' + S.imageCopied() + '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function placeMenu(screen) {
+    var layer = screen.querySelector(".msg-menu-layer");
+    if (!layer) return;
+    var menu = layer.querySelector(".msg-menu");
+    if (!menu) return;
+    var screenRect = screen.getBoundingClientRect();
+    var layerRect = layer.getBoundingClientRect();
+    var vw = layer.clientWidth;
+    var vh = layer.clientHeight;
+    menu.style.setProperty("--msg-menu-vw", vw + "px");
+    menu.style.setProperty("--msg-menu-vh", vh + "px");
+    menu.classList.toggle("scroll-demo", true);
+    var anchor = screen.querySelector("[data-anchor='1']");
+    var rect = null;
+    if (anchor) {
+      var a = anchor.getBoundingClientRect();
+      rect = {
+        top: a.top - layerRect.top,
+        bottom: a.bottom - layerRect.top,
+        left: a.left - layerRect.left,
+        width: a.width,
+        height: a.height
+      };
+    }
+    var margin = 12, gap = 4;
+    var menuWidth = menu.offsetWidth;
+    var menuHeight = menu.offsetHeight;
+    var maxWidth = Math.max(0, vw - margin * 2);
+    var maxHeight = Math.max(0, vh - margin * 2);
+    menuWidth = Math.max(0, Math.min(menuWidth, maxWidth));
+    menuHeight = Math.max(0, Math.min(menuHeight, maxHeight));
+    var pos;
+    if (!rect || (rect.width <= 0 && rect.height <= 0)) {
+      pos = { top: Math.max(margin, (vh - menuHeight) / 2), left: Math.max(margin, (vw - menuWidth) / 2) };
+    } else {
+      var clamp = function (v, lo, hi) { return Math.min(Math.max(v, lo), Math.max(lo, hi)); };
+      var left = clamp(rect.left + rect.width / 2 - menuWidth / 2, margin, vw - menuWidth - margin);
+      var above = rect.top - gap - menuHeight;
+      var below = rect.bottom + gap;
+      var fitsAbove = above >= margin;
+      var fitsBelow = below + menuHeight <= vh - margin;
+      var top = fitsAbove ? above : fitsBelow ? below : clamp(above, margin, Math.max(margin, vh - menuHeight - margin));
+      pos = { top: top, left: left };
+    }
+    menu.style.top = pos.top + "px";
+    menu.style.left = pos.left + "px";
+  }
+
+  function render(frame) {
+    var scr = frame.querySelector(".screen");
+    if (!scr) return;
+    scr.innerHTML = chatPage(frame);
+    var idx = frame.dataset.idx || "x";
+    var owned = scr.querySelectorAll("[id]");
+    for (var k = 0; k < owned.length; k++) owned[k].id = owned[k].id + "-" + idx;
+    var refAttrs = ["aria-controls", "aria-labelledby", "aria-describedby", "for"];
+    for (var a = 0; a < refAttrs.length; a++) {
+      var nodes = scr.querySelectorAll("[" + refAttrs[a] + "]");
+      for (var n = 0; n < nodes.length; n++) {
+        var tokens = nodes[n].getAttribute(refAttrs[a]).split(/\s+/);
+        var suffixed = [];
+        for (var q = 0; q < tokens.length; q++) if (tokens[q]) suffixed.push(tokens[q] + "-" + idx);
+        nodes[n].setAttribute(refAttrs[a], suffixed.join(" "));
+      }
+    }
+    placeMenu(scr);
+  }
+
+  function renderAll() {
+    var frames = document.querySelectorAll(".frame");
+    for (var i = 0; i < frames.length; i++) render(frames[i]);
+  }
+
+  document.addEventListener("click", function (event) {
+    var el = event.target.closest ? event.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act !== "copy-image") return;
+    var frame = el.closest(".frame");
+    var scr = frame ? frame.querySelector(".screen") : null;
+    if (!frame || !scr) return;
+    var live = frame.dataset.live || "";
+    if (live === "success") {
+      var layer = scr.querySelector(".msg-menu-layer");
+      if (layer && layer.parentNode) layer.parentNode.removeChild(layer);
+      var oldToast = scr.querySelector(".ob-toast");
+      if (oldToast && oldToast.parentNode) oldToast.parentNode.removeChild(oldToast);
+      var toast = document.createElement("div");
+      toast.className = "ob-toast";
+      toast.setAttribute("role", "status");
+      toast.setAttribute("aria-live", "polite");
+      toast.innerHTML = S.imageCopied();
+      scr.appendChild(toast);
+      frame.dataset.menu = "closed";
+    } else if (live === "fail") {
+      var menu = scr.querySelector(".msg-menu");
+      if (menu && !menu.querySelector(".report-error")) {
+        var p = document.createElement("p");
+        p.className = "report-error";
+        p.setAttribute("role", "alert");
+        p.innerHTML = S.imageCopyFailed();
+        menu.appendChild(p);
+        placeMenu(scr);
+      }
+    }
+  });
+
+  document.addEventListener("click", function (event) {
+    var layer = event.target.classList && event.target.classList.contains("msg-menu-layer") ? event.target : null;
+    if (!layer) return;
+    var frame = layer.closest(".frame");
+    if (!frame) return;
+    if (frame.dataset.live) {
+      layer.parentNode.removeChild(layer);
+      frame.dataset.menu = "closed";
+    }
+  });
+
+  function setPressed(id, on) {
+    var el = document.getElementById(id);
+    if (el) el.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  function applyTheme() {
+    root.setAttribute("data-theme", THEME);
+    setPressed("themeDark", THEME === "dark");
+    setPressed("themeLight", THEME === "light");
+  }
+  function applyLang() {
+    root.setAttribute("data-lang", LANG);
+    root.setAttribute("lang", LANG === "zh" ? "zh-Hans" : "en");
+    setPressed("langZh", LANG === "zh");
+    setPressed("langEn", LANG === "en");
+    renderAll();
+  }
+  function reflow() {
+    var frames = document.querySelectorAll(".frame");
+    for (var i = 0; i < frames.length; i++) {
+      var scr = frames[i].querySelector(".screen");
+      if (scr) placeMenu(scr);
+    }
+  }
+  function applyFs() {
+    root.setAttribute("data-fs", FS);
+    setPressed("fs100", FS === "1");
+    setPressed("fs200", FS === "2");
+    reflow();
+  }
+
+  document.getElementById("themeDark").addEventListener("click", function () { THEME = "dark"; applyTheme(); });
+  document.getElementById("themeLight").addEventListener("click", function () { THEME = "light"; applyTheme(); });
+  document.getElementById("langZh").addEventListener("click", function () { LANG = "zh"; applyLang(); });
+  document.getElementById("langEn").addEventListener("click", function () { LANG = "en"; applyLang(); });
+  document.getElementById("fs100").addEventListener("click", function () { FS = "1"; applyFs(); });
+  document.getElementById("fs200").addEventListener("click", function () { FS = "2"; applyFs(); });
+  window.addEventListener("resize", reflow);
+
+  applyTheme();
+  applyFs();
+  applyLang();
+})();
+</script>
+</body>
+</html>
