@@ -692,6 +692,12 @@ test("all non-fixed rules in styles.css and membership.css use semantic tokens a
     ".membership-disclosure-toggle",
     ".membership-link",
     ".membership-voice-draft",
+    // 0.3.83 membership plan-switch button.
+    ".secondary.membership-switch-btn",
+    ".membership-switch-icon",
+    ".membership-switch-label",
+    ".secondary.membership-switch-btn:hover:not(:disabled)",
+    ".membership-page .membership-switch-btn:disabled",
     // Light-only component overrides (semantic tokens only).
     ':root[data-theme="light"] .tab[aria-selected="true"]',
   ]) {
@@ -1056,6 +1062,37 @@ test("membership styles use semantic tokens and keep light contrast", () => {
     [".membership-paywall-status", /color:\s*var\(--text-muted\)/],
     [".membership-voice-draft", /border:\s*1px solid var\(--line\)/],
     [".membership-voice-draft", /background:\s*var\(--surface\)/],
+    // 0.3.83: the base rule must carry .secondary (0,2,0) so the later-loaded
+    // styles.css .secondary cannot override border-color back to
+    // --border-control (only ~2:1 against the dark tonal fill).
+    [".secondary.membership-switch-btn", /gap:\s*8px/],
+    [".secondary.membership-switch-btn", /border-color:\s*var\(--text-muted\)/],
+    [".secondary.membership-switch-btn", /background:\s*var\(--surface-2\)/],
+    [".secondary.membership-switch-btn", /color:\s*var\(--text\)/],
+    [".secondary.membership-switch-btn", /font-weight:\s*600/],
+    [".membership-switch-icon", /width:\s*20px/],
+    [".membership-switch-icon", /height:\s*20px/],
+    [".membership-switch-icon", /flex:\s*0 0 auto/],
+    [".membership-switch-icon", /stroke:\s*currentColor/],
+    [".membership-switch-label", /min-width:\s*0/],
+    [".membership-switch-label", /overflow-wrap:\s*anywhere/],
+    [
+      ".secondary.membership-switch-btn:hover:not(:disabled)",
+      /border-color:\s*var\(--text\)/,
+    ],
+    [".membership-page .membership-switch-btn:disabled", /opacity:\s*1/],
+    [
+      ".membership-page .membership-switch-btn:disabled",
+      /background:\s*transparent/,
+    ],
+    [
+      ".membership-page .membership-switch-btn:disabled",
+      /border-color:\s*var\(--line\)/,
+    ],
+    [
+      ".membership-page .membership-switch-btn:disabled",
+      /color:\s*var\(--text-muted\)/,
+    ],
   ];
   for (const [selector, pattern] of expectations) {
     assert.match(findRule(selector), pattern, `${selector} mapping`);
@@ -1124,6 +1161,52 @@ test("membership styles use semantic tokens and keep light contrast", () => {
     );
   }
   assert.ok(contrastIn(lightBlock, "--text", "--surface") >= 4.5);
+});
+
+test("membership plan-switch button keeps AA text and 3:1 control border in both themes", () => {
+  const darkCard = composite(
+    tokenColor(darkBlock, "--surface"),
+    tokenColor(darkBlock, "--bg"),
+  );
+  const darkTonal = composite(tokenColor(darkBlock, "--surface-2"), darkCard);
+  const lightCard = tokenColor(lightBlock, "--surface");
+  const lightTonal = composite(tokenColor(lightBlock, "--surface-2"), lightCard);
+  const check = (
+    label: string,
+    foreground: RGBA,
+    background: RGBA,
+    minimum: number,
+    expected: number,
+  ) => {
+    const ratio = contrastRatio(foreground, background);
+    assert.ok(
+      ratio >= minimum,
+      `${label} = ${ratio.toFixed(2)} < ${minimum}`,
+    );
+    assert.ok(
+      Math.abs(rounded(ratio) - expected) <= 0.08,
+      `${label} = ${rounded(ratio)}, expected ~${expected}`,
+    );
+  };
+  // Label/icon: --text on the --surface-2 tonal fill.
+  check("light switch label", tokenColor(lightBlock, "--text"), lightTonal, 4.5, 16.31);
+  check("dark switch label", tokenColor(darkBlock, "--text"), darkTonal, 4.5, 11.38);
+  // Control border: --text-muted against the tonal fill and the card.
+  check("light switch border on fill", tokenColor(lightBlock, "--text-muted"), lightTonal, 3, 5.58);
+  check("light switch border on card", tokenColor(lightBlock, "--text-muted"), lightCard, 3, 6.4);
+  check("dark switch border on fill", tokenColor(darkBlock, "--text-muted"), darkTonal, 3, 4.96);
+  check("dark switch border on card", tokenColor(darkBlock, "--text-muted"), darkCard, 3, 5.81);
+  // Hover border: --text.
+  check("light hover border", tokenColor(lightBlock, "--text"), lightTonal, 3, 16.31);
+  check("dark hover border", tokenColor(darkBlock, "--text"), darkTonal, 3, 11.38);
+  // Disabled label/icon: --text-muted back on the card.
+  check("light disabled label", tokenColor(lightBlock, "--text-muted"), lightCard, 4.5, 6.4);
+  check("dark disabled label", tokenColor(darkBlock, "--text-muted"), darkCard, 4.5, 5.81);
+  // Focus ring: --focus-ring against card and tonal fill.
+  check("light focus ring on card", tokenColor(lightBlock, "--focus-ring"), lightCard, 3, 6.11);
+  check("light focus ring on fill", tokenColor(lightBlock, "--focus-ring"), lightTonal, 3, 5.32);
+  check("dark focus ring on card", tokenColor(darkBlock, "--focus-ring"), darkCard, 3, 11.24);
+  check("dark focus ring on fill", tokenColor(darkBlock, "--focus-ring"), darkTonal, 3, 8.64);
 });
 
 test("fixed QR, scanner and viewer tokens stay defined in dark and never flip", () => {

@@ -213,6 +213,54 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
   assert.doesNotMatch(page, /\$\d|¥\d|https?:\/\//);
 });
 
+test("PLUS change-plan switch button carries the tonal .secondary.membership-switch-btn affordance", () => {
+  const changeAt = page.indexOf(
+    'className="membership-change-card"',
+    page.indexOf(") : currentPlan &&"),
+  );
+  const disclosureAt = page.indexOf('className="membership-disclosure"', changeAt);
+  assert.ok(changeAt > 0 && disclosureAt > changeAt, "change card branch missing");
+  const card = page.slice(changeAt, disclosureAt);
+  assert.match(
+    card,
+    /<button\s*className="secondary membership-switch-btn"\s*type="button"\s*disabled=\{\s*!canPurchase \|\| offline \|\| !mobileStore \|\| store\.purchaseBlocked\s*\}\s*onClick=\{\(\) => void controller\.purchase\(otherPlan\)\}\s*>/,
+  );
+  const buttonEnd = card.indexOf("</button>");
+  assert.ok(buttonEnd > 0, "switch button closing tag missing");
+  const button = card.slice(0, buttonEnd);
+  assert.match(
+    button,
+    /<svg\s*className="membership-switch-icon"\s*viewBox="0 0 24 24"\s*aria-hidden="true"[\s\S]*?<path d="M7 7h11m0 0-3\.2-3\.2M18 7l-3\.2 3\.2M17 17H6m0 0 3\.2-3\.2M6 17l3\.2 3\.2" \/>\s*<\/svg>/,
+  );
+  assert.match(
+    button,
+    /<span className="membership-switch-label">\s*\{t\.switchToPlanWithPrice\(/,
+  );
+  assert.match(button, /planName\(t, otherPlan\)/);
+  assert.match(
+    button,
+    /otherPlan === "annual" \? t\.periodAnnual : t\.periodQuarterly/,
+  );
+  // Only the leading switch icon: no trailing chevron inside the button.
+  assert.equal((button.match(/<svg/g) ?? []).length, 1);
+  assert.doesNotMatch(button, /chevron|arrow|→|›/);
+  // Base rule carries .secondary (0,2,0) so styles.css .secondary cannot win;
+  // no bare single-class base rule exists.
+  assert.match(
+    css,
+    /\.secondary\.membership-switch-btn\s*\{[^}]*border-color:\s*var\(--text-muted\);[^}]*background:\s*var\(--surface-2\);[^}]*color:\s*var\(--text\);[^}]*font-weight:\s*600;/,
+  );
+  assert.doesNotMatch(css, /(?:^|\n)\.membership-switch-btn\s*\{/);
+  assert.match(
+    css,
+    /@media \(hover: hover\) and \(pointer: fine\)\s*\{\s*\.secondary\.membership-switch-btn:hover:not\(:disabled\)\s*\{\s*border-color:\s*var\(--text\);\s*\}\s*\}/,
+  );
+  assert.match(
+    css,
+    /\.membership-page \.membership-switch-btn:disabled\s*\{[^}]*opacity:\s*1;[^}]*background:\s*transparent;[^}]*border-color:\s*var\(--line\);[^}]*color:\s*var\(--text-muted\);[^}]*cursor:\s*not-allowed;/,
+  );
+});
+
 test("settings root and account block stay in sync with top state and date helper", () => {
   assert.match(settings, /const membershipTop = membershipTopState\(membershipStore, Date\.now\(\)\);/);
   assert.match(settings, /const membershipPage = membershipController\.pageState\(Date\.now\(\)\);/);
@@ -299,6 +347,10 @@ test("membership css adds semantic-token styling for the redesigned states", () 
     ".membership-change-card",
     ".membership-change-head",
     ".membership-change-rule",
+    ".secondary.membership-switch-btn",
+    ".membership-switch-icon",
+    ".membership-switch-label",
+    ".membership-page .membership-switch-btn:disabled",
     ".change-tag.pending",
     ".change-text",
     ".change-hint",

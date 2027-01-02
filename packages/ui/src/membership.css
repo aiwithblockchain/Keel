@@ -532,6 +532,48 @@
   margin-top: 4px;
 }
 
+/* 0.3.83: the plan-switch button keeps the shared .secondary layout but adds
+   a tonal fill, a >=3:1 control border and a leading switch icon. The base
+   selector carries .secondary (0,2,0) so the later-loaded styles.css
+   `.secondary { border: 1px solid var(--border-control) }` cannot win. */
+.secondary.membership-switch-btn {
+  gap: 8px;
+  border-color: var(--text-muted);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.membership-switch-icon {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.membership-switch-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .secondary.membership-switch-btn:hover:not(:disabled) {
+    border-color: var(--text);
+  }
+}
+
+.membership-page .membership-switch-btn:disabled {
+  opacity: 1;
+  background: transparent;
+  border-color: var(--line);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
 /* Footer: short binding line, disclosure with the full original text, links. */
 .membership-footer {
   display: flex;

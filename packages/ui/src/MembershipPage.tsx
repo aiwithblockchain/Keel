@@ -1090,19 +1090,29 @@ export function MembershipPage({
               </p>
               <div className="membership-actions">
                 <button
-                  className="secondary"
+                  className="secondary membership-switch-btn"
                   type="button"
                   disabled={
                     !canPurchase || offline || !mobileStore || store.purchaseBlocked
                   }
                   onClick={() => void controller.purchase(otherPlan)}
                 >
-                  {t.switchToPlanWithPrice(
-                    planName(t, otherPlan),
-                    `${planPrice(otherPlan) ?? ""} ${
-                      otherPlan === "annual" ? t.periodAnnual : t.periodQuarterly
-                    }`,
-                  )}
+                  <svg
+                    className="membership-switch-icon"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <path d="M7 7h11m0 0-3.2-3.2M18 7l-3.2 3.2M17 17H6m0 0 3.2-3.2M6 17l3.2 3.2" />
+                  </svg>
+                  <span className="membership-switch-label">
+                    {t.switchToPlanWithPrice(
+                      planName(t, otherPlan),
+                      `${planPrice(otherPlan) ?? ""} ${
+                        otherPlan === "annual" ? t.periodAnnual : t.periodQuarterly
+                      }`,
+                    )}
+                  </span>
                 </button>
               </div>
               <div className="membership-disclosure">
