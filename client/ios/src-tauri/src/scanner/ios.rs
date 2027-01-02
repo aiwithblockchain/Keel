@@ -33,6 +33,11 @@ use tauri::{AppHandle, Manager};
 
 use super::{FrameDiff, ScanErrorKind, ScanSession, ScanSink};
 
+unsafe extern "C" {
+    fn keel_ios_webview_draws_background_get(view: *const AnyObject, out: *mut bool) -> bool;
+    fn keel_ios_webview_draws_background_set(view: *const AnyObject, value: bool) -> bool;
+}
+
 /// How long `scan_start` may wait for a previous teardown to finish.
 const TEARDOWN_WAIT: Duration = Duration::from_secs(2);
 /// The whole start must settle within this budget; the UI shows its retry card
@@ -358,6 +363,22 @@ struct ClearedView {
     background: Option<[f64; 4]>,
 }
 
+/// Snapshot of a boolean surface property changed for the preview. `original`
+/// is only meaningful when `applied` is true (the value was read and the
+/// preview's change succeeded); an unreadable or unwritable property is left
+/// untouched and never restored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BoolSnapshot {
+    original: bool,
+    applied: bool,
+}
+
+impl BoolSnapshot {
+    fn restore_value(self) -> Option<bool> {
+        self.applied.then_some(self.original)
+    }
+}
+
 /// The preview layer plus every surface state it replaced. Main thread only.
 struct PreviewAttachment {
     preview: Retained<AVCaptureVideoPreviewLayer>,
@@ -371,6 +392,11 @@ struct PreviewAttachment {
     // setter is only present there, so this records whether it was cleared.
     under_page_cleared: bool,
     under_page_background: Option<[f64; 4]>,
+    // WebKit's own black base behind the page: WKWebView's `drawsBackground`
+    // (KVC, private key) and the inner WKScrollView's `drawsBackground`.
+    // `None` means unavailable/untouched; detach restores only applied ones.
+    webview_draws_background: Option<BoolSnapshot>,
+    scroll_draws_background: Option<BoolSnapshot>,
 }
 
 /// Snapshots a color as RGBA so detach can rebuild it; `None` for nil or a
@@ -424,7 +450,10 @@ unsafe fn restore_color(snapshot: Option<[f64; 4]>) -> *mut AnyObject {
 /// * the WebView's inner scroll view: WebKit gives it its own opaque
 ///   background that no ancestor clearing can reach;
 /// * `underPageBackgroundColor` (iOS 15+): WebKit paints it behind page
-///   content regardless of `opaque`.
+///   content regardless of `opaque`;
+/// * WebKit's own black base: WKWebView's `drawsBackground` (KVC helper with
+///   `@try/@catch`) and the inner scroll view's `drawsBackground`, both
+///   snapshotted before being turned off and restored only if applied.
 ///
 /// The layer goes into the outermost non-window view's layer (the window root
 /// view) at index 0: above that view's own background and below every subview,
@@ -518,6 +547,9 @@ unsafe fn insert_preview(
 
     // Clearing is the last step and runs under the attach guard, so a
     // `keelSystemBars` repaint can never land on transparent surfaces.
+    let mut webview_draws_background = None;
+    let mut scroll_draws_background = None;
+    let view_ptr = view as *const AnyObject;
     guard.clear_surfaces(|| unsafe {
         for cleared in &cleared {
             let target: &AnyObject = &*cleared.view;
@@ -531,6 +563,41 @@ unsafe fn insert_preview(
         if under_page_cleared {
             let _: () = msg_send![view, setUnderPageBackgroundColor: clear];
         }
+        // WKWebView keeps a black base of its own; turn it off through the
+        // guarded KVC helper. Unknown key / failure leaves it untouched.
+        let mut original = false;
+        if keel_ios_webview_draws_background_get(view_ptr, &mut original) {
+            let applied = keel_ios_webview_draws_background_set(view_ptr, false);
+            webview_draws_background = Some(BoolSnapshot { original, applied });
+            if !applied {
+                crate::log::log_line(
+                    "keel-ios: warning webview drawsBackground set unavailable",
+                );
+            }
+        } else {
+            crate::log::log_line("keel-ios: warning webview drawsBackground KVC unavailable");
+        }
+        // The inner WKScrollView paints its own base as well. The property is
+        // a plain BOOL; probe both accessors so a missing selector can never
+        // crash, and record the original before turning it off.
+        if !scroll.is_null() {
+            let can_read: bool =
+                msg_send![scroll, respondsToSelector: objc2::sel!(drawsBackground)];
+            let can_write: bool =
+                msg_send![scroll, respondsToSelector: objc2::sel!(setDrawsBackground:)];
+            if can_read && can_write {
+                let original: bool = msg_send![scroll, drawsBackground];
+                let _: () = msg_send![scroll, setDrawsBackground: false];
+                scroll_draws_background = Some(BoolSnapshot {
+                    original,
+                    applied: true,
+                });
+            } else {
+                crate::log::log_line(
+                    "keel-ios: warning scrollView drawsBackground unavailable",
+                );
+            }
+        }
     });
 
     PreviewAttachment {
@@ -540,6 +607,8 @@ unsafe fn insert_preview(
         scroll_background,
         under_page_cleared,
         under_page_background,
+        webview_draws_background,
+        scroll_draws_background,
     }
 }
 
@@ -566,6 +635,21 @@ unsafe fn detach_preview(view: &AnyObject, attachment: PreviewAttachment) {
     if attachment.under_page_cleared {
         let restored = restore_color(attachment.under_page_background);
         let _: () = msg_send![view, setUnderPageBackgroundColor: restored];
+    }
+    if let Some(original) = attachment
+        .webview_draws_background
+        .and_then(BoolSnapshot::restore_value)
+    {
+        let _ = keel_ios_webview_draws_background_set(view, original);
+    }
+    if let Some(original) = attachment
+        .scroll_draws_background
+        .and_then(BoolSnapshot::restore_value)
+    {
+        let scroll: *mut AnyObject = msg_send![view, scrollView];
+        if !scroll.is_null() {
+            let _: () = msg_send![scroll, setDrawsBackground: original];
+        }
     }
 }
 

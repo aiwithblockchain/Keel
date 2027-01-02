@@ -406,6 +406,171 @@ test("the layer mounts at the app root and lets the camera through", () => {
   );
 });
 
+test("scanning clears nested page and overlay backgrounds and pseudo bars", () => {
+  const cleaned = styles.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules: Array<{ selectors: string[]; body: string }> = [];
+  for (const match of cleaned.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = match[1]
+      .split(",")
+      .map((selector) => selector.trim().replace(/\s+/g, " "))
+      .filter((selector) => selector.length > 0);
+    rules.push({ selectors, body: match[2] });
+  }
+  type Specificity = [number, number, number];
+  const compareSpecificity = (a: Specificity, b: Specificity): number =>
+    a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  const specificityOf = (selector: string): Specificity => {
+    const spec: Specificity = [0, 0, 0];
+    let rest = selector.replace(
+      /:has\(([^()]*)\)/g,
+      (_all, inner: string) => {
+        const candidates = inner
+          .split(",")
+          .map((part) => specificityOf(part.trim()));
+        candidates.sort(compareSpecificity);
+        const best: Specificity =
+          candidates[candidates.length - 1] ?? [0, 0, 0];
+        spec[0] += best[0];
+        spec[1] += best[1];
+        spec[2] += best[2];
+        return "";
+      },
+    );
+    rest = rest.replace(/#[\w-]+/g, () => {
+      spec[0] += 1;
+      return "";
+    });
+    rest = rest.replace(/\.[\w-]+/g, () => {
+      spec[1] += 1;
+      return "";
+    });
+    rest = rest.replace(/\[[^\]]+\]/g, () => {
+      spec[1] += 1;
+      return "";
+    });
+    rest = rest.replace(/::[\w-]+/g, () => {
+      spec[2] += 1;
+      return "";
+    });
+    rest = rest.replace(/:[\w-]+(?:\([^)]*\))?/g, () => {
+      spec[1] += 1;
+      return "";
+    });
+    rest = rest.replace(/\b[a-zA-Z][\w-]*\b/g, () => {
+      spec[2] += 1;
+      return "";
+    });
+    return spec;
+  };
+  const hasDeclaration = (
+    selector: string,
+    pattern: RegExp,
+  ): boolean =>
+    rules.some(
+      (rule) =>
+        rule.selectors.includes(selector) && pattern.test(rule.body),
+    );
+  const declarationFor = (
+    selector: string,
+    property: string,
+  ): { value: string; important: boolean } | null => {
+    for (const rule of rules) {
+      if (!rule.selectors.includes(selector)) {
+        continue;
+      }
+      const match = new RegExp(
+        `(?:^|;)\\s*${property}\\s*:\\s*([^;]+);?`,
+      ).exec(rule.body);
+      if (match) {
+        const raw = match[1].trim();
+        return {
+          value: raw.replace(/\s*!important\s*$/i, "").trim(),
+          important: /!\s*important\s*$/i.test(raw),
+        };
+      }
+    }
+    return null;
+  };
+
+  // Full-screen wrappers must not paint over the native camera preview.
+  for (const selector of [
+    "html.scanning .keel-app",
+    "html.scanning .keel-app:has(.my-info-page)",
+    "html.scanning .tab-overlay",
+    "html.scanning .page",
+  ]) {
+    assert.ok(
+      hasDeclaration(
+        selector,
+        /background:\s*transparent\s*!important\s*;/,
+      ),
+      `${selector} clears its background with !important`,
+    );
+  }
+
+  // The safe-area pseudo bars are removed entirely while scanning, including
+  // the bottom bar whose base selector is more specific than the reset.
+  const basePseudoBars: Record<string, string> = {
+    "html.scanning .keel-app::before": ".keel-app:has(.app-tabs)::before",
+    "html.scanning .keel-app::after":
+      ".keel-app:has(.tab-panels + .tabbar)::after",
+  };
+  for (const [selector, baseSelector] of Object.entries(basePseudoBars)) {
+    assert.ok(
+      hasDeclaration(selector, /content:\s*none\s*!important\s*;/),
+      `${selector} removes the pseudo bar with !important`,
+    );
+    const reset = declarationFor(selector, "content");
+    assert.ok(reset, `${selector} has a content declaration`);
+    assert.equal(reset.value, "none");
+    assert.equal(reset.important, true);
+    const base = declarationFor(baseSelector, "content");
+    assert.ok(base, `${baseSelector} has a content declaration`);
+    assert.equal(base.value, '""');
+    assert.equal(base.important, false);
+    assert.ok(
+      reset.important ||
+        compareSpecificity(
+          specificityOf(selector),
+          specificityOf(baseSelector),
+        ) >= 0,
+      `${selector} wins over ${baseSelector}`,
+    );
+  }
+  assert.ok(
+    compareSpecificity(
+      specificityOf("html.scanning .keel-app::after"),
+      specificityOf(".keel-app:has(.tab-panels + .tabbar)::after"),
+    ) < 0,
+    "the base bottom safe-area bar is more specific than the scanning reset",
+  );
+  assert.ok(
+    compareSpecificity(
+      specificityOf("html.scanning .keel-app::before"),
+      specificityOf(".keel-app:has(.app-tabs)::before"),
+    ) > 0,
+    "the scanning top bar reset is more specific than the base top bar",
+  );
+
+  // The scanning resets follow the base opaque rules so the cascade keeps
+  // them transparent on every theme.
+  const scanningAt = cleaned.indexOf("html.scanning .keel-app,");
+  assert.ok(scanningAt >= 0);
+  assert.ok(
+    scanningAt >
+      cleaned.indexOf(".keel-app:has(.app-tabs)::before,"),
+    "scanning background reset follows the base tab-shell bars",
+  );
+  assert.ok(
+    scanningAt > cleaned.indexOf(".keel-app:has(.my-info-page) {"),
+    "scanning background reset follows the share-address background",
+  );
+  assert.ok(
+    scanningAt > cleaned.indexOf(".tab-overlay {"),
+    "scanning background reset follows the tab-overlay background",
+  );
+});
+
 test("the manual row reads the effective safe area; export actions leave it to the shell", () => {
   const manual = /\.scan-manual \{[^}]*\}/.exec(styles);
   assert.ok(manual, ".scan-manual exists");

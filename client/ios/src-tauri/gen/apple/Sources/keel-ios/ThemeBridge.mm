@@ -320,3 +320,49 @@ void keel_theme_install_bridge(void) {
     }
     KeelScheduleThemeInstallRetryOnMain();
 }
+
+// KVC helpers for the scanner preview's transparent WebView base. The
+// `drawsBackground` key is not public API: an unknown key raises
+// NSUnknownKeyException, so every access is wrapped in @try/@catch and reports
+// failure instead of crashing. `view` is a borrowed WKWebView pointer; `out`
+// is written only when the read succeeds.
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+bool keel_ios_webview_draws_background_get(void *view, bool *out) {
+    if (view == NULL || out == NULL) {
+        return false;
+    }
+    @try {
+        id object = (__bridge id)view;
+        id value = [object valueForKey:@"drawsBackground"];
+        if (![value isKindOfClass:[NSNumber class]]) {
+            return false;
+        }
+        *out = [(NSNumber *)value boolValue] ? true : false;
+        return true;
+    } @catch (NSException *exception) {
+        (void)exception;
+        return false;
+    }
+}
+
+bool keel_ios_webview_draws_background_set(void *view, bool value) {
+    if (view == NULL) {
+        return false;
+    }
+    @try {
+        id object = (__bridge id)view;
+        [object setValue:[NSNumber numberWithBool:(value ? YES : NO)]
+                  forKey:@"drawsBackground"];
+        return true;
+    } @catch (NSException *exception) {
+        (void)exception;
+        return false;
+    }
+}
+
+#ifdef __cplusplus
+}
+#endif

@@ -7311,6 +7311,20 @@ html.scanning .tabbar {
   pointer-events: none;
 }
 
+/* Nested full-screen surfaces and the tab shell's safe-area bars also paint
+   opaque backgrounds; clear them too while the camera preview sits below. */
+html.scanning .keel-app,
+html.scanning .keel-app:has(.my-info-page),
+html.scanning .tab-overlay,
+html.scanning .page {
+  background: transparent !important;
+}
+
+html.scanning .keel-app::before,
+html.scanning .keel-app::after {
+  content: none !important;
+}
+
 /* Readability gradients over the preview; they never catch touches. */
 .scan-screen::before,
 .scan-screen::after {
