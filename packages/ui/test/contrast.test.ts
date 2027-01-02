@@ -642,7 +642,10 @@ test("all non-fixed rules in styles.css and membership.css use semantic tokens a
     ".connection-banner",
     ".new-messages",
     ".rec-panel",
-    ".new-chat-share-card",
+    ".new-chat-self",
+    ".my-info-card",
+    ".my-info-address",
+    ".new-chat-menu .dock-option",
     // Phase B1b surfaces.
     ".brand-mark",
     ".ob-actions",

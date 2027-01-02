@@ -229,7 +229,7 @@ test("the system back key prompts to exit only at the active tab root", () => {
   assert.match(newChat, /if \(busy === "sending"\) \{\s*return onBack\(\);/);
   assert.match(
     newChat,
-    /if \(step === 2\) \{\s*setStep\(1\);\s*setResolvedAddress\(""\);\s*setError\(""\);\s*return;/,
+    /if \(step === 2\) \{\s*setStep\(1\);\s*setResolvedAddress\(""\);\s*setError\(""\);\s*setSelfAddress\(false\);\s*return;/,
   );
 });
 
@@ -241,7 +241,10 @@ test("root tabs carry no back arrow; every subpage has a real back", () => {
   const newHead = newChat.slice(newHeadStart, newHeadEnd);
   assert.match(newHead, /aria-label=\{t\.back\}/);
   assert.match(newHead, /aria-label=\{t\.back\}[\s\S]{0,120}<BackIcon \/>/);
-  assert.match(newHead, /<h1>\{t\.newChat\.title\}<\/h1>/);
+  assert.match(
+    newHead,
+    /<h1>\s*\{step === 1 \? t\.newChat\.title : t\.newChat\.sendRequest\}\s*<\/h1>/,
+  );
   assert.match(newHead, /onClick=\{\(\) => handleBack\(\)\}/);
   assert.match(newChat, /platform\.subscribeBackButton/);
   assert.match(newChat, /onBackRef\.current\(\) !== false/);
@@ -546,7 +549,10 @@ test("desktop renders the 220px sidebar before the content in DOM order", () => 
   // Top brand, New chat primary action, two destinations, bottom address.
   assert.match(appTabs, /className="tabbar-new"/);
   assert.match(appTabs, /aria-label=\{t\.chats\.newChat\}/);
-  assert.match(appTabs, /onClick=\{openNewChat\}/);
+  assert.match(
+    appTabs,
+    /onClick=\{\(event\) => openNewChatMenu\(event\.currentTarget\)\}/,
+  );
   assert.match(appTabs, /tabbar-address mono/);
   assert.match(appTabs, /displayAddress\(address\)/);
   assert.match(desktop, /\.tabbar \{[^}]*width: 220px/);
@@ -581,7 +587,10 @@ test("tab labels and the new-chat vocabulary exist in both locales", () => {
       t.tabs.chatsUnread(3),
       t.tabs.exitHint,
       t.chats.newChat,
-      t.chats.shareAddress,
+      t.chats.myInfo,
+      t.chats.myInfoDesc,
+      t.chats.addSomeone,
+      t.chats.addSomeoneDesc,
       t.newChat.title,
       t.newChat.next,
       t.newChat.sendRequest,
@@ -592,8 +601,8 @@ test("tab labels and the new-chat vocabulary exist in both locales", () => {
       t.newChat.changeAddressAria,
       t.newChat.sendHint,
       t.newChat.scanSubtitle,
-      t.newChat.sharePrompt,
-      t.newChat.shareHint,
+      t.newChat.ownAddress,
+      t.newChat.viewMyInfo,
       t.newChat.checkFailed,
       t.chats.requests,
       t.settings.account.lockNow,
@@ -610,7 +619,7 @@ test("tab labels and the new-chat vocabulary exist in both locales", () => {
   assert.equal(en.tabs.chats, "Chats");
   assert.equal(en.tabs.settings, "Settings");
   assert.equal(en.chats.newChat, "New chat");
-  assert.equal(en.newChat.title, "New chat");
+  assert.equal(en.newChat.title, "Add someone");
   assert.equal(en.newChat.sendRequest, "Send request");
   assert.equal(en.chats.requests, "Message requests");
   assert.equal(

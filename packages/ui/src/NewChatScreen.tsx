@@ -27,6 +27,7 @@ import { isAddressCandidate } from "./messageLinks.ts";
 import {
   classifySendFailure,
   classifySendResponse,
+  normalizePeerAddress,
   readOwnBlockedLocal,
   resolveBlockedCopy,
 } from "./newChatFlow.ts";
@@ -34,7 +35,6 @@ import { BackIcon, ScanFrameIcon } from "./NavIcons.tsx";
 import { usePasteMenu } from "./pasteMenu.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { scanEntryAvailable } from "./scan.ts";
-import { ShareAddressCard } from "./ShareAddressCard.tsx";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
@@ -52,12 +52,11 @@ export function NewChatScreen({
   onBack,
   onOpenConversation,
   onScanRequest,
+  onViewMyInfo,
   ownAddress = null,
   scannedAddress = null,
   onScannedConsumed,
   addressFocusRequest = 0,
-  focusOnMount = false,
-  onFocusOnMountConsumed,
   prefillAddress,
   prefillToken,
   onPrefillConsumed,
@@ -66,19 +65,18 @@ export function NewChatScreen({
   t: Strings;
   /** Full-screen subpage back: returns to the Chats list and clears the draft. */
   onBack: () => boolean | void;
-  /** The canonical own address shown as QR and copyable text on Step 1. */
+  /** The canonical own address used to intercept entering your own address. */
   ownAddress?: string | null;
   onOpenConversation: (address: string, relation: Relation) => void;
   /** Asks the app root to open the scan overlay above the tab bar. */
   onScanRequest?: () => void;
+  /** Opens My info above this page so back returns with the draft intact. */
+  onViewMyInfo?: () => void;
   /** Address produced by a scan; written into the field once, then consumed. */
   scannedAddress?: string | null;
   onScannedConsumed?: () => void;
   /** Bumped when the manual-entry path should focus the address field. */
   addressFocusRequest?: number;
-  /** One-shot: focus the address field when this page mounts (scan manual entry). */
-  focusOnMount?: boolean;
-  onFocusOnMountConsumed?: () => void;
   /**
    * Canonical lowercase address supplied by an address-link route. It seeds
    * the editable Step 1 field once via `prefillToken`: no focus, no lookup and
@@ -109,6 +107,7 @@ export function NewChatScreen({
   const [resolvedAddress, setResolvedAddress] = useState("");
   const [busy, setBusy] = useState<"checking" | "sending" | null>(null);
   const [error, setError] = useState("");
+  const [selfAddress, setSelfAddress] = useState(false);
   /** Scan QR renders only where the platform can actually scan. */
   const [scanEntry, setScanEntry] = useState(false);
   const addressRef = useRef<HTMLTextAreaElement | null>(null);
@@ -182,6 +181,7 @@ export function NewChatScreen({
     setStep(1);
     setResolvedAddress("");
     setError("");
+    setSelfAddress(false);
     setBusy(null);
     onScannedConsumed?.();
   }, [scannedAddress, onScannedConsumed]);
@@ -210,6 +210,7 @@ export function NewChatScreen({
     setStep(1);
     setResolvedAddress("");
     setError("");
+    setSelfAddress(false);
     setBusy(null);
     onPrefillConsumed?.();
   }, [prefillAddress, prefillToken, onPrefillConsumed]);
@@ -224,16 +225,6 @@ export function NewChatScreen({
     lastFocusRequest.current = addressFocusRequest;
     addressRef.current?.focus();
   }, [addressFocusRequest]);
-
-  useEffect(() => {
-    if (!focusOnMount) {
-      return;
-    }
-    addressRef.current?.focus();
-    onFocusOnMountConsumed?.();
-    // Mount-only: the flag is one-shot and the parent clears it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Each step starts at the top; moving to Step 2 focuses the message field.
   // Returning to Step 1 never forces the keyboard open.
@@ -267,6 +258,7 @@ export function NewChatScreen({
       setStep(1);
       setResolvedAddress("");
       setError("");
+      setSelfAddress(false);
       return;
     }
     return onBack();
@@ -310,6 +302,7 @@ export function NewChatScreen({
     setStep(1);
     setResolvedAddress("");
     setError("");
+    setSelfAddress(false);
   }
 
   function describeLookup(failure: unknown): string {
@@ -328,8 +321,14 @@ export function NewChatScreen({
     if (!addr || busy) {
       return;
     }
-    setBusy("checking");
     setError("");
+    setSelfAddress(false);
+    const own = ownAddress ? normalizePeerAddress(ownAddress) : "";
+    if (own && normalizePeerAddress(addr) === own) {
+      setSelfAddress(true);
+      return;
+    }
+    setBusy("checking");
     try {
       const lookup = await core.directoryLookup({ address: addr });
       if (!mounted.current) {
@@ -615,7 +614,9 @@ export function NewChatScreen({
         >
           <BackIcon />
         </button>
-        <h1>{t.newChat.title}</h1>
+        <h1>
+          {step === 1 ? t.newChat.title : t.newChat.sendRequest}
+        </h1>
       </div>
       <div className="content new-chat" ref={contentRef}>
         {step === 1 ? (
@@ -639,9 +640,11 @@ export function NewChatScreen({
                   aria-required="true"
                   aria-invalid={error ? true : undefined}
                   aria-describedby={
-                    error
-                      ? "keel-new-address-error"
-                      : "keel-new-address-hint"
+                    selfAddress
+                      ? "keel-new-address-self"
+                      : error
+                        ? "keel-new-address-error"
+                        : "keel-new-address-hint"
                   }
                   onChange={(event) => {
                     setAddress(
@@ -649,6 +652,7 @@ export function NewChatScreen({
                     );
                     setResolvedAddress("");
                     setError("");
+                    setSelfAddress(false);
                   }}
                   onKeyDown={(event) => {
                     if (
@@ -689,7 +693,25 @@ export function NewChatScreen({
                 </button>
               </div>
 
-              {error ? (
+              {selfAddress ? (
+                <div
+                  className="new-chat-self"
+                  role="alert"
+                  id="keel-new-address-self"
+                >
+                  <p className="new-chat-self-text">
+                    {t.newChat.ownAddress}
+                  </p>
+                  <button
+                    className="new-chat-self-action"
+                    type="button"
+                    onClick={() => onViewMyInfo?.()}
+                  >
+                    {t.newChat.viewMyInfo}{" "}
+                    <span aria-hidden="true">›</span>
+                  </button>
+                </div>
+              ) : error ? (
                 <p
                   className="hint bad"
                   role="alert"
@@ -731,19 +753,6 @@ export function NewChatScreen({
               </button>
             ) : null}
 
-            <div className="new-chat-share-block">
-              <p className="new-chat-share-prompt">{t.newChat.sharePrompt}</p>
-              <p className="hint new-chat-share-hint">
-                {t.newChat.shareHint}
-              </p>
-              {ownAddress ? (
-                <ShareAddressCard
-                  t={t}
-                  address={ownAddress}
-                  copyDisabled={busy !== null}
-                />
-              ) : null}
-            </div>
           </>
         ) : (
           <>

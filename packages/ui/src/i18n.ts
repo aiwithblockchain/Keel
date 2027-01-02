@@ -293,7 +293,10 @@ export interface Strings {
     emptyTitle: string;
     emptyBody: string;
     newChat: string;
-    shareAddress: string;
+    myInfo: string;
+    myInfoDesc: string;
+    addSomeone: string;
+    addSomeoneDesc: string;
     requests: string;
     requestsAria: (count: number) => string;
     pending: string;
@@ -344,8 +347,9 @@ export interface Strings {
   /** Share your address full-screen page actions and feedback. */
   shareAddress: {
     title: string;
-    scan: string;
-    copy: string;
+    addressLabel: string;
+    copyAddress: string;
+    lede: string;
     save: string;
     saved: string;
     saveFailed: string;
@@ -554,8 +558,8 @@ export interface Strings {
     changeAddress: string;
     changeAddressAria: string;
     sendHint: string;
-    sharePrompt: string;
-    shareHint: string;
+    ownAddress: string;
+    viewMyInfo: string;
     checkFailed: string;
   };
 
@@ -1357,9 +1361,13 @@ const en: Strings = {
     retrying: "Retrying…",
     emptyTitle: "No conversations yet",
     emptyBody:
-      "New chats start as a message request. Share your address so others can reach you.",
+      "New chats start as a message request. Add someone to start one, or share your address so others can add you.",
     newChat: "New chat",
-    shareAddress: "Share your address",
+    myInfo: "My info",
+    myInfoDesc:
+      "Show your QR code or copy your address so others can add you",
+    addSomeone: "Add someone",
+    addSomeoneDesc: "Enter an address or scan their QR code",
     requests: "Message requests",
     requestsAria: (count) => `Message requests, ${count} waiting`,
     pending: "Pending",
@@ -1409,9 +1417,11 @@ const en: Strings = {
     rateLimitRetry: (clock) => `Retry in ${clock}`,
   },
   shareAddress: {
-    title: "My QR code",
-    scan: "Scan",
-    copy: "Copy",
+    title: "My info",
+    addressLabel: "My Keel address",
+    copyAddress: "Copy address",
+    lede:
+      "Others can scan this QR code or copy your address to send you a message request.",
     save: "Save QR",
     saved: "Saved to Photos",
     saveFailed: "Couldn’t save the QR code.",
@@ -1600,8 +1610,8 @@ const en: Strings = {
     },
   },
   newChat: {
-    title: "New chat",
-    addressLabel: "My Keel address",
+    title: "Add someone",
+    addressLabel: "Their Keel address",
     addressPlaceholder: "“Paste to recognize” or enter address",
     messageLabel: "First message",
     messagePlaceholder: "Say hello…",
@@ -1626,8 +1636,9 @@ const en: Strings = {
     changeAddress: "Change",
     changeAddressAria: "Change address",
     sendHint: "Write a first message to enable Send request.",
-    sharePrompt: "Don’t have their address?",
-    shareHint: "Share yours so others can send you a request.",
+    ownAddress:
+      "This is your own Keel address. Share it so others can add you.",
+    viewMyInfo: "View my info",
     checkFailed: "Couldn’t check this address. Try again.",
   },
   messageLink: {
@@ -2493,9 +2504,12 @@ const zhHans: Strings = {
     checking: "正在检查新消息…",
     retrying: "正在重试…",
     emptyTitle: "还没有会话",
-    emptyBody: "新聊天以消息请求开始。分享你的地址，让别人可以找到你。",
+    emptyBody: "新聊天以消息请求开始。添加对方开始聊天，或分享你的地址让别人添加你。",
     newChat: "新建聊天",
-    shareAddress: "分享你的地址",
+    myInfo: "我的信息",
+    myInfoDesc: "出示二维码或复制地址，让别人添加你",
+    addSomeone: "添加对方",
+    addSomeoneDesc: "输入地址或扫描对方的二维码",
     requests: "消息请求",
     requestsAria: (count) => `消息请求，${count} 条待处理`,
     pending: "待接受",
@@ -2545,9 +2559,10 @@ const zhHans: Strings = {
     rateLimitRetry: (clock) => `${clock} 后可重试`,
   },
   shareAddress: {
-    title: "我的二维码",
-    scan: "扫一扫",
-    copy: "复制",
+    title: "我的信息",
+    addressLabel: "我的 Keel 地址",
+    copyAddress: "复制地址",
+    lede: "让别人扫描二维码或复制你的地址，向你发送消息请求。",
     save: "保存二维码",
     saved: "已保存到相册",
     saveFailed: "二维码保存失败",
@@ -2727,8 +2742,8 @@ const zhHans: Strings = {
     },
   },
   newChat: {
-    title: "新建聊天",
-    addressLabel: "我的 Keel 地址",
+    title: "添加对方",
+    addressLabel: "对方的 Keel 地址",
     addressPlaceholder: "「粘贴识别」或手动输入 Keel 地址",
     messageLabel: "第一条消息",
     messagePlaceholder: "打个招呼…",
@@ -2753,8 +2768,8 @@ const zhHans: Strings = {
     changeAddress: "修改",
     changeAddressAria: "修改地址",
     sendHint: "请先填写第一条消息，才能发送请求。",
-    sharePrompt: "没有对方的地址？",
-    shareHint: "分享你的地址，让别人可以向你发送请求。",
+    ownAddress: "这是你的 Keel 地址，请分享给朋友，让他们添加你。",
+    viewMyInfo: "查看我的信息",
     checkFailed: "无法校验此地址，请重试。",
   },
   messageLink: {

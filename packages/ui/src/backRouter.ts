@@ -240,6 +240,21 @@ export function openShareAddressPage(state: TabsState): TabsState {
   });
 }
 
+/**
+ * Pushes the My info page on top of the current Chats stack without dropping
+ * older pages, so entering it from Add someone returns to that draft. A page
+ * already on top is kept instead of stacking twice.
+ */
+export function pushShareAddressPage(state: TabsState): TabsState {
+  const activated = activateTab(state, "chats");
+  const stack = activated.stacks.chats;
+  const top = stack[stack.length - 1];
+  if (top?.kind === "shareAddress") {
+    return activated;
+  }
+  return pushPage(activated, "chats", { kind: "shareAddress" });
+}
+
 /** Chat, New chat and Share your address fill the screen and hide the mobile tab bar (§1.1). */
 export function pageHidesTabs(state: TabsState): boolean {
   const kind = activePage(state)?.kind;

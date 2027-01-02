@@ -1645,6 +1645,11 @@ html.keel-keyboard-open .lock-top {
   inset: -6px;
 }
 
+.header-cta[aria-expanded="true"] {
+  background: var(--surface-2);
+  border-radius: 10px;
+}
+
 .header-cta svg {
   width: 18px;
   height: 18px;
@@ -3243,21 +3248,6 @@ button.perm-row:focus-visible {
 .chats-lock svg {
   width: 24px;
   height: 24px;
-}
-
-.chats-share {
-  flex: none;
-}
-
-.chats-share svg {
-  width: 24px;
-  height: 24px;
-  display: block;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 /* Fail-closed lock overlay: covers the tabs and every page until a retry
@@ -5771,119 +5761,73 @@ button.msg-voice-play:disabled {
   scroll-margin-bottom: 16px;
 }
 
-.new-chat-share-block {
+.new-chat-self {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  text-align: center;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
 }
 
-.new-chat-share-prompt {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.new-chat-share-hint {
+.new-chat-self-text {
   margin: 0;
-  max-width: 280px;
-}
-
-.new-chat-share-card {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.new-chat-share-qr {
-  width: 220px;
-  height: 220px;
-  margin: 0 auto;
-  flex: 0 0 auto;
-  border-radius: 0;
-  background: transparent;
-}
-
-.new-chat-share-qr path {
-  fill: var(--text);
-}
-
-.new-chat-share-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.4;
-  color: var(--text);
-}
-
-.new-chat-share-address {
-  margin: 0;
-  width: 100%;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
-  color: var(--text);
-  text-align: center;
-  word-break: break-all;
-  -webkit-user-select: text;
-  user-select: text;
-  -webkit-touch-callout: default;
+  color: var(--text-body);
+  overflow-wrap: anywhere;
 }
 
-.new-chat-copy {
-  width: 100%;
+.new-chat-self-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   min-height: 44px;
-  padding: 10px 16px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--accent-ink);
   font-size: 15px;
+  font-weight: 600;
+  text-align: left;
 }
 
-.new-chat-copy-notice {
-  margin: 0;
-  width: 100%;
-  min-height: 18px;
-  text-align: center;
-}
-
-/* Share your address page: a centred white identity card (avatar, nickname,
-   address, QR) and three round actions on the tab-bar line. */
-.share-address-page {
+/* My info page: centred identity card, Copy address / Save QR actions below
+   and a reserved status line so feedback does not shift the layout. */
+.my-info-page {
   position: relative;
   background: var(--share-address-bg);
 }
 
-/* The bottom safe-area padding belongs to .keel-app; match the share page
-   background so the strip under the round actions is not the white tab bg. */
-.keel-app:has(.share-address-page) {
+.keel-app:has(.my-info-page) {
   background: var(--share-address-bg);
 }
 
-.share-address {
+.content.my-info {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  gap: 16px;
+  padding: 16px 16px 32px;
 }
 
-.share-address-card {
-  width: 83%;
+.my-info-card {
+  width: 100%;
   max-width: 340px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 20px 16px;
+  border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--surface);
   text-align: center;
 }
 
-.share-address-avatar {
+.my-info-avatar {
   width: 56px;
   height: 56px;
   flex: 0 0 auto;
@@ -5891,9 +5835,10 @@ button.msg-voice-play:disabled {
   border: 1px solid var(--line-strong);
   border-radius: 50%;
   object-fit: cover;
+  overflow: hidden;
 }
 
-.share-address-name {
+.my-info-name {
   margin: 4px 0 0;
   max-width: 100%;
   font-size: 17px;
@@ -5903,13 +5848,22 @@ button.msg-voice-play:disabled {
   overflow-wrap: anywhere;
 }
 
-.share-address-address {
-  margin: 0;
-  width: 220px;
-  max-width: 100%;
-  font-size: 13px;
-  line-height: 1.5;
+.my-info-label {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--text-muted);
+}
+
+.my-info-address {
+  margin: 0;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--input-bg);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
   text-align: left;
   word-break: break-all;
   -webkit-user-select: text;
@@ -5917,71 +5871,58 @@ button.msg-voice-play:disabled {
   -webkit-touch-callout: default;
 }
 
-.share-address-qr {
+.my-info-qr {
   width: 220px;
   height: 220px;
-  margin: 0 auto;
+  max-width: 100%;
+  margin: 4px auto 0;
   flex: 0 0 auto;
   border-radius: 0;
   background: transparent;
 }
 
-.share-address-qr path {
+.my-info-qr path {
   fill: var(--text);
 }
 
-.share-address-loading {
-  align-self: center;
-}
-
-.share-address-notice {
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: 148px;
+.my-info-lede {
   margin: 0;
-  min-height: 18px;
-  text-align: center;
-  pointer-events: none;
+  max-width: 260px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
-.share-address-actions {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-around;
-  gap: 16px;
-  padding: 12px 24px;
-  margin-bottom: 48px;
-  background: transparent;
-}
-
-.share-address-action {
-  width: 56px;
-  height: 56px;
-  flex: 0 0 auto;
+.my-info-actions {
+  width: 100%;
+  max-width: 340px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  padding: 0;
-  border-radius: 50%;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 11px;
-  line-height: 1.15;
+  gap: 10px;
 }
 
-.share-address-action svg {
-  width: 24px;
-  height: 24px;
-  display: block;
+.my-info-actions > button {
+  min-height: 48px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
 }
 
-.share-address-action:disabled {
-  opacity: 0.45;
+.my-info-status {
+  margin: 0;
+  min-height: 18px;
+  width: 100%;
+  max-width: 340px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-body);
+}
+
+.my-info-loading {
+  margin: 24px 0 0;
+  text-align: center;
 }
 
 .sr {
@@ -7866,6 +7807,46 @@ html.scanning .tabbar {
   font-size: 13px;
   line-height: 1.5;
   color: var(--text-muted);
+}
+
+/* New chat + menu: overrides stay scoped to .new-chat-menu so the shared
+   Attach dock sheet keeps its global .dock-option / .dock-icon styling. */
+.new-chat-menu-list {
+  gap: 10px;
+}
+
+.new-chat-menu .dock-option {
+  padding: 12px;
+  text-align: left;
+  color: var(--text);
+}
+
+.new-chat-menu .dock-icon {
+  color: var(--accent-ink);
+}
+
+.new-chat-menu .dock-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.new-chat-menu .sub {
+  line-height: 1.4;
+}
+
+@media (min-width: 900px) {
+  .sheet-wrap .new-chat-menu {
+    width: calc(100% - 48px);
+    max-width: 480px;
+    margin: 0 auto 24px;
+    border: 1px solid var(--border-control);
+    border-radius: 16px;
+  }
 }
 
 

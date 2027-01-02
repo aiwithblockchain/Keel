@@ -10,7 +10,6 @@ import type {
 import {
   TAB_IDS,
   activateTab,
-  activePage,
   atTabRoot,
   consumeNewChatPrefill,
   initialTabsState,
@@ -18,6 +17,7 @@ import {
   openNewChatPage,
   openShareAddressPage,
   pageHidesTabs,
+  pushShareAddressPage,
   popPage,
   pushPage,
   resetStack,
@@ -38,6 +38,8 @@ import {
 } from "./edgeSwipeBack.ts";
 import { DemoChatScreen } from "./demo/DemoChatScreen.tsx";
 import { isDemoAddress } from "./demo/demoStore.ts";
+import { useDialogFocus } from "./dialogFocus.ts";
+import { useMenuKeyboard } from "./menuKeyboard.ts";
 import { NewChatScreen } from "./NewChatScreen.tsx";
 import { PlatformProvider, usePlatform } from "./PlatformProvider.tsx";
 import { RequestsScreen } from "./RequestsScreen.tsx";
@@ -198,7 +200,7 @@ export function AppTabs({
   pendingPushTarget = null,
   onPendingPushTargetHandled,
   onAuthFailed,
-  modalOpen = false,
+  modalOpen: rootModalOpen = false,
   onMainSurfaceChange,
   onChatsRootActiveChange,
   onEdgeSwipeRouteChange,
@@ -231,7 +233,7 @@ export function AppTabs({
   pendingPushTarget?: PendingPushTarget | null;
   onPendingPushTargetHandled?: (nonce: number) => void;
   onAuthFailed?: () => void;
-  /** A root-level modal owns the screen; tab panels are inert. */
+  /** A root-level modal or the + menu owns the screen; tab panels are inert. */
   modalOpen?: boolean;
   /** Chats tab root is visible with no blocking page; strong prompt gate. */
   onMainSurfaceChange?: (ready: boolean) => void;
@@ -294,9 +296,15 @@ export function AppTabs({
   // Remount keys reset a tab root on re-tap (Settings); the stacks themselves
   // live in `tabs`.
   const [settingsKey, setSettingsKey] = useState(0);
-  // Scan-overlay manual entry from the Share page opens New chat with the
-  // address field focused; ordinary New chat entries leave it false.
-  const [newChatFocusOnMount, setNewChatFocusOnMount] = useState(false);
+  const [newChatMenuOpen, setNewChatMenuOpen] = useState(false);
+  const newChatMenuOpenRef = useRef(false);
+  useEffect(() => {
+    newChatMenuOpenRef.current = newChatMenuOpen;
+  }, [newChatMenuOpen]);
+  const newChatMenuRef = useRef<HTMLDivElement | null>(null);
+  const newChatMenuListRef = useRef<HTMLDivElement | null>(null);
+  const newChatMenuTriggerRef = useRef<HTMLElement | null>(null);
+  const restoreMenuFocusRef = useRef(false);
   // Paywall "View membership plans/status" opens the membership subpage in
   // Settings with a fresh token; manual tab changes clear it.
   const [membershipEntry, setMembershipEntry] = useState<{
@@ -377,7 +385,7 @@ export function AppTabs({
   const edgeSwipeCovered =
     edgeSwipeRouteCovered(tabs, settingsSubpage) &&
     !(tabs.active === "chats" && activeChatIsDemo);
-  const edgeSwipeBlocked = lockFailed || activeChatBlocked;
+  const edgeSwipeBlocked = lockFailed || activeChatBlocked || newChatMenuOpen;
   const onEdgeSwipeRouteChangeRef = useRef(onEdgeSwipeRouteChange);
   onEdgeSwipeRouteChangeRef.current = onEdgeSwipeRouteChange;
   useEffect(() => {
@@ -810,33 +818,25 @@ export function AppTabs({
     tabsRef.current = tabs;
   }, [tabs]);
 
-  // A scan started from the Share your address page opens New chat; the New
-  // page then consumes the scanned address into its field.
+  // + menu: reuse the shared dialog focus and menu keyboard contracts.
+  useDialogFocus(
+    newChatMenuOpen,
+    newChatMenuRef,
+    () => closeNewChatMenu(),
+    '[role="menuitem"]:not([disabled])',
+  );
+  useMenuKeyboard(newChatMenuOpen, newChatMenuListRef, () => closeNewChatMenu());
   useEffect(() => {
-    if (scannedAddress === null || scannedAddress === undefined) {
+    if (newChatMenuOpen || !restoreMenuFocusRef.current) {
       return;
     }
-    if (activePage(tabsRef.current)?.kind !== "shareAddress") {
-      return;
+    restoreMenuFocusRef.current = false;
+    const trigger = newChatMenuTriggerRef.current;
+    newChatMenuTriggerRef.current = null;
+    if (trigger?.isConnected) {
+      trigger.focus();
     }
-    setNewChatFocusOnMount(false);
-    setTabs((current) => openNewChatPage(current));
-  }, [scannedAddress]);
-
-  // Manual entry inside the scan overlay bumps addressFocusRequest; from the
-  // Share page it opens New chat and focuses the address field on mount.
-  const lastAddressFocusRequest = useRef(addressFocusRequest);
-  useEffect(() => {
-    if (addressFocusRequest === lastAddressFocusRequest.current) {
-      return;
-    }
-    lastAddressFocusRequest.current = addressFocusRequest;
-    if (activePage(tabsRef.current)?.kind !== "shareAddress") {
-      return;
-    }
-    setNewChatFocusOnMount(true);
-    setTabs((current) => openNewChatPage(current));
-  }, [addressFocusRequest]);
+  }, [newChatMenuOpen]);
 
   // Back on the Chats list after a chat or the requests page: the list stayed
   // mounted underneath, so bump the read tick to reread counts now. This also
@@ -904,6 +904,10 @@ export function AppTabs({
       if (lockFailedRef.current) {
         return true;
       }
+      if (newChatMenuOpenRef.current) {
+        closeNewChatMenu();
+        return true;
+      }
       const current = tabsRef.current;
       if (!atTabRoot(current)) {
         // The page on top consumes it through its own onBack.
@@ -957,12 +961,34 @@ export function AppTabs({
   }
 
   function openNewChat() {
-    setNewChatFocusOnMount(false);
     setTabs((current) => openNewChatPage(current));
   }
 
+  function openNewChatMenu(trigger?: HTMLElement | null) {
+    const active = document.activeElement;
+    newChatMenuTriggerRef.current =
+      trigger ?? (active instanceof HTMLElement ? active : null);
+    restoreMenuFocusRef.current = false;
+    setNewChatMenuOpen(true);
+  }
+
+  function closeNewChatMenu(restoreFocus = true) {
+    restoreMenuFocusRef.current = restoreFocus;
+    setNewChatMenuOpen(false);
+  }
+
+  function chooseNewChatMenu(target: "myinfo" | "add") {
+    restoreMenuFocusRef.current = false;
+    newChatMenuTriggerRef.current = null;
+    setNewChatMenuOpen(false);
+    if (target === "myinfo") {
+      openShareAddress();
+    } else {
+      openNewChat();
+    }
+  }
+
   function openNewChatWithAddress(prefillAddress: string) {
-    setNewChatFocusOnMount(false);
     setTabs((current) =>
       openNewChatPage(current, { prefillAddress }),
     );
@@ -978,6 +1004,10 @@ export function AppTabs({
 
   function openShareAddress() {
     setTabs((current) => openShareAddressPage(current));
+  }
+
+  function pushShareAddress() {
+    setTabs((current) => pushShareAddressPage(current));
   }
 
   function openMembershipFromChat() {
@@ -1050,7 +1080,6 @@ export function AppTabs({
           core={core}
           ownAddress={address}
           onBack={() => pop(tab)}
-          onScanRequest={onScanRequest}
         />
       );
     }
@@ -1062,11 +1091,10 @@ export function AppTabs({
           onBack={() => pop("chats")}
           ownAddress={address}
           onScanRequest={onScanRequest}
+          onViewMyInfo={() => pushShareAddress()}
           scannedAddress={scannedAddress}
           onScannedConsumed={onScannedConsumed}
           addressFocusRequest={addressFocusRequest}
-          focusOnMount={newChatFocusOnMount}
-          onFocusOnMountConsumed={() => setNewChatFocusOnMount(false)}
           prefillAddress={page.prefillAddress}
           prefillToken={page.prefillToken}
           onPrefillConsumed={consumePrefillToken}
@@ -1156,7 +1184,9 @@ export function AppTabs({
               }}
               onOpenRequests={() => push("chats", { kind: "requests" })}
               onNewChat={() => openNewChat()}
-              onShareAddress={() => openShareAddress()}
+              onMyInfo={() => openShareAddress()}
+              newChatMenuOpen={newChatMenuOpen}
+              onOpenNewChatMenu={(trigger) => openNewChatMenu(trigger)}
               onCountsChange={handleChatsUnreadChange}
               readTick={readTick}
               refreshTick={pushFallbackRefreshTick}
@@ -1206,6 +1236,8 @@ export function AppTabs({
     );
   }
 
+  const modalOpen = rootModalOpen || newChatMenuOpen;
+
   const tabbar = (
     <div className="tabbar" inert={lockFailed || modalOpen}>
       <div className="tabbar-brand" aria-hidden="true">
@@ -1219,7 +1251,10 @@ export function AppTabs({
           className="tabbar-new"
           type="button"
           aria-label={t.chats.newChat}
-          onClick={openNewChat}
+          aria-haspopup="dialog"
+          aria-controls="chats-new-menu"
+          aria-expanded={newChatMenuOpen}
+          onClick={(event) => openNewChatMenu(event.currentTarget)}
         >
           <NewChatIcon />
           <span>{t.chats.newChat}</span>
@@ -1287,6 +1322,79 @@ export function AppTabs({
       </div>
       {!desktop && !fullScreen ? tabbar : null}
 
+      {newChatMenuOpen ? (
+        <div
+          ref={newChatMenuRef}
+          className="sheet-wrap"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="chats-new-menu-title"
+          id="chats-new-menu"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              closeNewChatMenu();
+            }
+          }}
+        >
+          <div className="sheet sheet-dock new-chat-menu">
+            <div className="sheet-handle" aria-hidden="true" />
+            <div className="sheet-head">
+              <h2 id="chats-new-menu-title">{t.chats.newChat}</h2>
+              <button
+                className="ghost"
+                type="button"
+                data-native-close
+                aria-label={t.close}
+                onClick={() => closeNewChatMenu()}
+              >
+                {t.close}
+              </button>
+            </div>
+            <div
+              ref={newChatMenuListRef}
+              className="dock-group new-chat-menu-list"
+              role="menu"
+              aria-labelledby="chats-new-menu-title"
+            >
+              <button
+                className="dock-option new-chat-menu-option"
+                type="button"
+                role="menuitem"
+                onClick={() => chooseNewChatMenu("myinfo")}
+              >
+                <span className="dock-icon" aria-hidden="true">
+                  <QrMenuIcon />
+                </span>
+                <span className="grow">
+                  <strong>{t.chats.myInfo}</strong>
+                  <span className="sub">{t.chats.myInfoDesc}</span>
+                </span>
+                <span className="chev" aria-hidden="true">
+                  ›
+                </span>
+              </button>
+              <button
+                className="dock-option new-chat-menu-option"
+                type="button"
+                role="menuitem"
+                onClick={() => chooseNewChatMenu("add")}
+              >
+                <span className="dock-icon" aria-hidden="true">
+                  <PersonPlusIcon />
+                </span>
+                <span className="grow">
+                  <strong>{t.chats.addSomeone}</strong>
+                  <span className="sub">{t.chats.addSomeoneDesc}</span>
+                </span>
+                <span className="chev" aria-hidden="true">
+                  ›
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {lockFailed ? (
         <div
           className="lock-block"
@@ -1329,5 +1437,48 @@ export function AppTabs({
         </div>
       ) : null}
     </div>
+  );
+}
+
+function QrMenuIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="4" y="4" width="6" height="6" rx="1" />
+      <rect x="14" y="4" width="6" height="6" rx="1" />
+      <rect x="4" y="14" width="6" height="6" rx="1" />
+      <path d="M14 14h2v2h-2z" />
+      <path d="M18 14h2v2h-2z" />
+      <path d="M14 18h2v2h-2z" />
+      <path d="M18 18h2v2h-2z" />
+    </svg>
+  );
+}
+
+function PersonPlusIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="10" cy="8" r="3.2" />
+      <path d="M4 20a6 6 0 0 1 12 0" />
+      <path d="M18 8v6" />
+      <path d="M15 11h6" />
+    </svg>
   );
 }

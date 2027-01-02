@@ -4,32 +4,29 @@ import type { ProfileGetResponse } from "@keel/contracts";
 
 import { AddressQr } from "./AddressQr.tsx";
 import { AvatarImage } from "./AvatarImage.tsx";
-import { peerTitle } from "./chats.ts";
+import { displayAddress, peerTitle } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
-import { BackIcon, CopyIcon, SaveImageIcon, ScanFrameIcon } from "./NavIcons.tsx";
+import { BackIcon } from "./NavIcons.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { qrImageFileName, qrPngBase64 } from "./qrImage.ts";
-import { scanEntryAvailable } from "./scan.ts";
 import { copyAddressText } from "./settingsAddress.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
- * Share your address: a full-screen Chats subpage with the user's identity
- * card (avatar, nickname, address and QR) centred on screen and round
- * Scan / Copy / Save QR actions on the tab-bar line.
+ * My info: a full-screen Chats subpage with the user's identity card
+ * (avatar, nickname, selectable address and QR) and Copy address / Save QR
+ * actions below it.
  */
 export function ShareAddressScreen({
   t,
   core,
   ownAddress,
   onBack,
-  onScanRequest,
 }: {
   t: Strings;
   core: Pick<VaultCoreClient, "addressValidate" | "profileGet">;
   ownAddress: string | null;
   onBack: () => void;
-  onScanRequest?: () => void;
 }) {
   const platform = usePlatform();
   const onBackRef = useRef(onBack);
@@ -68,19 +65,6 @@ export function ShareAddressScreen({
       alive = false;
     };
   }, [core]);
-
-  const [scanEntry, setScanEntry] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    void scanEntryAvailable(platform, core).then((available) => {
-      if (alive && available) {
-        setScanEntry(true);
-      }
-    });
-    return () => {
-      alive = false;
-    };
-  }, [platform, core]);
 
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
@@ -131,7 +115,7 @@ export function ShareAddressScreen({
   }
 
   return (
-    <div className="page share-address-page">
+    <div className="page my-info-page">
       <div className="chats-head">
         <button
           className="icon-btn"
@@ -144,69 +128,54 @@ export function ShareAddressScreen({
         </button>
         <h1>{t.shareAddress.title}</h1>
       </div>
-      <div className="content share-address">
+      <div className="content my-info">
         {ownAddress ? (
-          <div className="share-address-card">
+          <div className="my-info-card">
             <AvatarImage
               id={profile?.effectiveAvatarId ?? 0}
-              className="share-address-avatar"
+              className="my-info-avatar"
               width={56}
               height={56}
               decoding="async"
             />
-            <p className="share-address-name">
+            <p className="my-info-name">
               {peerTitle(profile?.nickname, ownAddress)}
             </p>
-            <p className="share-address-address mono">{ownAddress}</p>
-            <div
-              className="qr-frame new-chat-share-qr share-address-qr"
-              aria-hidden="true"
-            >
+            <p className="my-info-label">{t.shareAddress.addressLabel}</p>
+            <p className="my-info-address mono">
+              {displayAddress(ownAddress)}
+            </p>
+            <div className="qr-frame my-info-qr" aria-hidden="true">
               <AddressQr value={ownAddress} />
             </div>
+            <p className="my-info-lede">{t.shareAddress.lede}</p>
           </div>
         ) : (
-          <p className="hint share-address-loading" role="status">
+          <p className="hint my-info-loading" role="status">
             {t.profile.loading}
           </p>
         )}
-      </div>
-      <p
-        className="hint share-address-notice"
-        role="status"
-        aria-live="polite"
-      >
-        {notice}
-      </p>
-      <div className="share-address-actions">
-        {scanEntry ? (
+        <div className="my-info-actions">
           <button
-            className="share-address-action"
+            className="primary"
             type="button"
-            aria-label={t.shareAddress.scan}
-            onClick={() => onScanRequest?.()}
+            disabled={!ownAddress}
+            onClick={() => void copyAddress()}
           >
-            <ScanFrameIcon />
+            {t.shareAddress.copyAddress}
           </button>
-        ) : null}
-        <button
-          className="share-address-action"
-          type="button"
-          aria-label={t.shareAddress.copy}
-          disabled={!ownAddress}
-          onClick={() => void copyAddress()}
-        >
-          <CopyIcon />
-        </button>
-        <button
-          className="share-address-action"
-          type="button"
-          aria-label={t.shareAddress.save}
-          disabled={!ownAddress || saving}
-          onClick={() => void saveQr()}
-        >
-          <SaveImageIcon />
-        </button>
+          <button
+            className="secondary"
+            type="button"
+            disabled={!ownAddress || saving}
+            onClick={() => void saveQr()}
+          >
+            {t.shareAddress.save}
+          </button>
+        </div>
+        <p className="hint my-info-status" role="status" aria-live="polite">
+          {notice}
+        </p>
       </div>
     </div>
   );

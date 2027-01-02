@@ -129,7 +129,9 @@ export function ChatsScreen({
   locale,
   onOpenConversation,
   onNewChat,
-  onShareAddress,
+  onMyInfo,
+  newChatMenuOpen = false,
+  onOpenNewChatMenu,
   onOpenRequests,
   onCountsChange,
   readTick,
@@ -151,7 +153,10 @@ export function ChatsScreen({
   locale: string;
   onOpenConversation?: (address: string, relation: Relation) => void;
   onNewChat?: () => void;
-  onShareAddress?: () => void;
+  onMyInfo?: () => void;
+  /** The + menu lives in AppTabs; this keeps the list inert while it is open. */
+  newChatMenuOpen?: boolean;
+  onOpenNewChatMenu?: (trigger: HTMLElement | null) => void;
   onOpenRequests?: () => void;
   /** Total unread conversations plus pending requests, for the tab badge. */
   onCountsChange?: (total: number) => void;
@@ -2160,7 +2165,9 @@ export function ChatsScreen({
         ) ?? null)
       : null;
   const modalOpen =
-    actionConversation !== null || confirmConversation !== null;
+    actionConversation !== null ||
+    confirmConversation !== null ||
+    newChatMenuOpen;
   const shownToast = actionToast || toast;
 
   useEffect(() => {
@@ -2177,28 +2184,6 @@ export function ChatsScreen({
   return (
     <div className="page">
       <div className="chats-head">
-        <button
-          className="icon-btn chats-share"
-          type="button"
-          aria-label={t.chats.shareAddress}
-          data-native-action="share"
-          onClick={() => onShareAddress?.()}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            aria-hidden="true"
-            focusable="false"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M12 15V4" />
-            <path d="M8 8l4-4 4 4" />
-            <path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" />
-          </svg>
-        </button>
         <h1>{t.chats.title}</h1>
         {__KEEL_DEMO__ === true ? (
           <span className="demo-badge">{t.demo.badge}</span>
@@ -2228,8 +2213,11 @@ export function ChatsScreen({
           className="header-cta"
           type="button"
           aria-label={t.chats.newChat}
+          aria-haspopup="dialog"
+          aria-controls="chats-new-menu"
+          aria-expanded={newChatMenuOpen}
           data-native-action="newChat"
-          onClick={() => onNewChat?.()}
+          onClick={(event) => onOpenNewChatMenu?.(event.currentTarget)}
         >
           <NewChatIcon />
         </button>
@@ -2459,7 +2447,14 @@ export function ChatsScreen({
                 type="button"
                 onClick={() => onNewChat?.()}
               >
-                {t.chats.newChat}
+                {t.chats.addSomeone}
+              </button>
+              <button
+                className="secondary empty-cta"
+                type="button"
+                onClick={() => onMyInfo?.()}
+              >
+                {t.chats.myInfo}
               </button>
             </div>
           </div>

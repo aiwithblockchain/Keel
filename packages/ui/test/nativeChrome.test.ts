@@ -57,7 +57,8 @@ test("native chrome is installed on the same lifecycle hooks as the theme bridge
 });
 
 test("web chrome tags every native action button", () => {
-  assert.match(chats, /className="icon-btn chats-share"[\s\S]*?data-native-action="share"/);
+  assert.doesNotMatch(chats, /className="icon-btn chats-share"/);
+  assert.doesNotMatch(chats, /data-native-action="share"/);
   assert.match(chats, /className="icon-btn chats-lock"[\s\S]*?data-native-action="lock"/);
   assert.match(chats, /className="header-cta"[\s\S]*?data-native-action="newChat"/);
   assert.match(settings, /data-native-action="back"/);

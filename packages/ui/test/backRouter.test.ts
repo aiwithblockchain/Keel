@@ -13,6 +13,7 @@ import {
   pageHidesTabs,
   popPage,
   pushPage,
+  pushShareAddressPage,
   resetStack,
   returnedToChatsRoot,
   selectTab,
@@ -352,4 +353,29 @@ test("Share your address is a Chats stack subpage that hides the mobile tab bar"
   );
   assert.equal(fromSettings.active, "chats");
   assert.deepEqual(fromSettings.stacks.chats, [{ kind: "shareAddress" }]);
+});
+
+test("pushShareAddressPage stacks My info over Add someone without resetting", () => {
+  const newPage = openNewChatPage(initialTabsState());
+  const pushed = pushShareAddressPage(newPage);
+  assert.equal(pushed.active, "chats");
+  assert.deepEqual(pushed.stacks.chats, [
+    { kind: "new" },
+    { kind: "shareAddress" },
+  ]);
+  assert.equal(pageHidesTabs(pushed), true);
+
+  // A second push keeps the top page instead of stacking twice.
+  assert.equal(pushShareAddressPage(pushed), pushed);
+
+  // Back returns to the Add someone draft rather than the Chats list.
+  const back = popPage(pushed, "chats");
+  assert.deepEqual(back.stacks.chats, [{ kind: "new" }]);
+  assert.equal(pageHidesTabs(back), true);
+
+  // Opening from another tab activates Chats without dropping the stack.
+  const fromSettings = selectTab(pushed, "settings");
+  const activated = pushShareAddressPage(fromSettings);
+  assert.equal(activated.active, "chats");
+  assert.deepEqual(activated.stacks.chats, pushed.stacks.chats);
 });

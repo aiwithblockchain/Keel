@@ -25,7 +25,6 @@ const requests = source("../src/RequestsScreen.tsx");
 const chatScreen = source("../src/ChatScreen.tsx");
 const settings = source("../src/SettingsScreen.tsx");
 const account = source("../src/AccountPage.tsx");
-const shareCard = source("../src/ShareAddressCard.tsx");
 const shareScreen = source("../src/ShareAddressScreen.tsx");
 const styles = source("../src/styles.css");
 const i18n = source("../src/i18n.ts");
@@ -110,7 +109,10 @@ test("desktop sidebar is 220px with New chat on top and address at the bottom", 
   );
   assert.match(appTabs, /className="tabbar-new"/);
   assert.match(appTabs, /aria-label=\{t\.chats\.newChat\}/);
-  assert.match(appTabs, /onClick=\{openNewChat\}/);
+  assert.match(
+    appTabs,
+    /onClick=\{\(event\) => openNewChatMenu\(event\.currentTarget\)\}/,
+  );
   assert.match(appTabs, /tabbar-address mono/);
 });
 
@@ -119,17 +121,20 @@ test("root headers carry no back arrow; Chats has title + lock + New chat", () =
   const chatsHeadEnd = chats.indexOf("</div>", chatsHeadStart);
   const chatsHead = chats.slice(chatsHeadStart, chatsHeadEnd);
   assert.match(chatsHead, /<h1>\{t\.chats\.title\}<\/h1>/);
-  assert.match(chatsHead, /className="icon-btn chats-share"/);
-  assert.match(chatsHead, /aria-label=\{t\.chats\.shareAddress\}/);
-  assert.match(chatsHead, /onClick=\{\(\) => onShareAddress\?\.\(\)\}/);
-  assert.ok(
-    chatsHead.indexOf('className="icon-btn chats-share"') <
-      chatsHead.indexOf("<h1>"),
-  );
+  assert.ok(!chatsHead.includes("chats-share"));
+  assert.ok(!chatsHead.includes("t.chats.shareAddress"));
+  assert.ok(!chatsHead.includes("onShareAddress"));
   assert.match(chatsHead, /className="icon-btn chats-lock"/);
   assert.match(chatsHead, /aria-label=\{t\.settings\.account\.lockNow\}/);
   assert.match(chatsHead, /className="header-cta"/);
   assert.match(chatsHead, /aria-label=\{t\.chats\.newChat\}/);
+  assert.match(chatsHead, /aria-haspopup="dialog"/);
+  assert.match(chatsHead, /aria-controls="chats-new-menu"/);
+  assert.match(chatsHead, /aria-expanded=\{newChatMenuOpen\}/);
+  assert.match(
+    chatsHead,
+    /onClick=\{\(event\) => onOpenNewChatMenu\?\.\(event\.currentTarget\)\}/,
+  );
   assert.match(chatsHead, /<NewChatIcon \/>/);
   assert.ok(!chatsHead.includes("<span>{t.chats.newChat}</span>"));
   assert.ok(!chatsHead.includes("←"));
@@ -156,7 +161,10 @@ test("root headers carry no back arrow; Chats has title + lock + New chat", () =
   const newHead = newChat.slice(newHeadStart, newHeadEnd);
   assert.match(newHead, /aria-label=\{t\.back\}/);
   assert.match(newHead, /<BackIcon \/>/);
-  assert.match(newHead, /<h1>\{t\.newChat\.title\}<\/h1>/);
+  assert.match(
+    newHead,
+    /<h1>\s*\{step === 1 \? t\.newChat\.title : t\.newChat\.sendRequest\}\s*<\/h1>/,
+  );
   const requestsHeadStart = requests.indexOf('<div className="chats-head">');
   const requestsHeadEnd = requests.indexOf("</div>", requestsHeadStart);
   const requestsHead = requests.slice(requestsHeadStart, requestsHeadEnd);
@@ -209,11 +217,11 @@ test("header actions keep a 44px hit area and stable 130% text scaling", () => {
   assert.ok(lockIcon);
   assert.match(lockIcon![0], /width: 24px/);
   assert.match(lockIcon![0], /height: 24px/);
-  const shareIcon = styles.match(/\.chats-share svg \{[^}]*\}/);
-  assert.ok(shareIcon);
-  assert.match(shareIcon![0], /width: 24px/);
-  assert.match(shareIcon![0], /height: 24px/);
-  assert.match(shareIcon![0], /stroke: currentColor/);
+  assert.doesNotMatch(styles, /\.chats-share/);
+  const expanded = styles.match(/\.header-cta\[aria-expanded="true"\] \{[^}]*\}/);
+  assert.ok(expanded);
+  assert.match(expanded![0], /background: var\(--surface-2\)/);
+  assert.match(expanded![0], /border-radius: 10px/);
   assert.match(cta![0], /height: 32px/);
   assert.match(styles.match(/\.header-cta svg \{[^}]*\}/)![0], /width: 18px;[^}]*height: 18px/);
 });
@@ -315,10 +323,15 @@ test("Chats empty state offers New chat, never address/QR", () => {
   assert.match(empty, /<strong>\{t\.chats\.emptyTitle\}<\/strong>/);
   assert.match(empty, /<p className="hint">\{t\.chats\.emptyBody\}<\/p>/);
   assert.match(empty, /<div className="empty-actions">/);
-  assert.match(empty, /className="primary empty-cta"/);
-  assert.match(empty, /onClick=\{\(\) => onNewChat\?\.\(\)\}/);
-  assert.match(empty, /\{t\.chats\.newChat\}/);
-  assert.ok(!empty.includes("secondary empty-cta"));
+  assert.match(
+    empty,
+    /className="primary empty-cta"[\s\S]{0,160}onClick=\{\(\) => onNewChat\?\.\(\)\}[\s\S]{0,80}\{t\.chats\.addSomeone\}/,
+  );
+  assert.match(
+    empty,
+    /className="secondary empty-cta"[\s\S]{0,160}onClick=\{\(\) => onMyInfo\?\.\(\)\}[\s\S]{0,80}\{t\.chats\.myInfo\}/,
+  );
+  assert.ok(!empty.includes("t.chats.newChat"));
   assert.ok(!empty.includes("t.chats.shareAddress"));
   assert.ok(!empty.includes("displayAddress"));
   assert.ok(!empty.includes("qrTitle"));
@@ -335,15 +348,13 @@ test("Chats empty state offers New chat, never address/QR", () => {
       chats.indexOf("<strong>{t.chats.emptyTitle}</strong>"),
   );
   assert.ok(!chats.includes("fakeConversation"));
-  // New chat's share block shows the user's own QR + copyable address; the
-  // only other uppercased address is the link prefill in the editable field.
+  // Add someone no longer embeds an own-address share card; the only
+  // uppercased address in the field is the link prefill.
   assert.match(newChat, /displayAddress\(value\)/);
-  assert.match(newChat, /<ShareAddressCard[\s\S]{0,120}address=\{ownAddress\}/);
-  assert.match(newChat, /copyDisabled=\{busy !== null\}/);
-  assert.match(shareCard, /className="new-chat-share-card"/);
-  assert.match(shareCard, /<AddressQr value=\{address\} \/>/);
-  assert.match(shareCard, /displayAddress\(address\)/);
-  assert.match(shareCard, /copyAddressText\(address\)/);
+  assert.ok(!newChat.includes("ShareAddressCard"));
+  assert.ok(!newChat.includes("new-chat-share-block"));
+  assert.ok(!newChat.includes("sharePrompt"));
+  assert.ok(!newChat.includes("shareHint"));
   assert.ok(!newChat.includes("onShareAddress"));
 });
 
@@ -351,8 +362,8 @@ test("New chat has no stepper; step 1 leads to step 2 with Send request", () => 
   assert.match(newChat, /id="keel-new-address"/);
   assert.match(newChat, /id="keel-first-message"/);
   assert.match(newChat, /t\.newChat\.scan/);
-  assert.match(newChat, /t\.newChat\.sharePrompt/);
-  assert.match(newChat, /t\.newChat\.shareHint/);
+  assert.match(newChat, /t\.newChat\.ownAddress/);
+  assert.match(newChat, /t\.newChat\.viewMyInfo/);
   assert.match(
     newChat,
     /className="hint new-chat-note" id="keel-first-message-note">\s*\{t\.newChat\.requestNote\}/,
@@ -434,38 +445,17 @@ test("New chat has no stepper; step 1 leads to step 2 with Send request", () => 
   assert.match(newChat, /className="new-chat-edit"/);
   assert.match(newChat, /aria-label=\{t\.newChat\.changeAddressAria\}/);
   assert.match(newChat, /\{t\.newChat\.changeAddress\}/);
-  // Step 1 substitution path: prompt + hint + own QR / address / copy.
-  assert.match(newChat, /className="new-chat-share-block"/);
-  assert.doesNotMatch(
-    newChat,
-    /className="new-chat-share-block"[\s\S]{0,80}className="divider"/,
-  );
-  assert.match(newChat, /<ShareAddressCard[\s\S]{0,120}address=\{ownAddress\}/);
-  assert.match(shareCard, /className="new-chat-share-card"/);
-  assert.match(shareCard, /className="qr-frame new-chat-share-qr"/);
-  assert.match(
-    shareCard,
-    /<p className="new-chat-share-title">\{t\.newChat\.addressLabel\}<\/p>/,
-  );
-  const shareCardAt = shareCard.indexOf('className="new-chat-share-card"');
-  const shareTitleAt = shareCard.indexOf("new-chat-share-title");
-  const shareAddressAt = shareCard.indexOf(
-    'className="new-chat-share-address mono"',
-  );
-  assert.ok(
-    shareCardAt > 0 &&
-      shareTitleAt > shareCardAt &&
-      shareAddressAt > shareTitleAt,
-    "the address title sits below the QR code and above the address text",
-  );
-  assert.match(shareCard, /className="new-chat-share-address mono"/);
-  assert.match(
-    shareCard,
-    /className="secondary new-chat-copy"[\s\S]{0,160}disabled=\{copyDisabled\}[\s\S]{0,80}onClick=\{\(\) => void copyAddress\(\)\}/,
-  );
-  assert.match(shareCard, /t\.settings\.address\.copy/);
-  assert.match(shareCard, /t\.settings\.address\.copied/);
-  assert.match(shareCard, /copyNotice/);
+  // Step 1 own-address interception replaces the old own-address share card.
+  assert.match(newChat, /className="new-chat-self"/);
+  assert.match(newChat, /role="alert"/);
+  assert.match(newChat, /id="keel-new-address-self"/);
+  assert.match(newChat, /t\.newChat\.ownAddress/);
+  assert.match(newChat, /t\.newChat\.viewMyInfo/);
+  assert.match(newChat, /onViewMyInfo\?\.\(\)/);
+  assert.ok(!newChat.includes("ShareAddressCard"));
+  assert.ok(!newChat.includes("new-chat-share-block"));
+  assert.ok(!newChat.includes("sharePrompt"));
+  assert.ok(!newChat.includes("shareHint"));
   // Scan QR sits on its own full-width row below the address field's Next button.
   const nextAt = newChat.indexOf("new-chat-next");
   const scanButtonAt = newChat.indexOf("new-chat-scan");
@@ -596,20 +586,18 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
   );
   assert.match(styles, /\.new-chat-scan-sub \{[^}]*color: var\(--text-muted\);/);
   assert.match(styles, /\.new-chat-scan-chevron \{[^}]*color: var\(--accent-ink\);/);
+  assert.ok(!styles.includes(".new-chat-share-"));
   assert.match(
     styles,
-    /\.new-chat-share-card \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*border: 0;[^}]*background: transparent;/,
+    /\.new-chat-self \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*padding: 10px 12px;[^}]*border-radius: 12px;[^}]*background: var\(--surface-2\);/,
   );
-  assert.doesNotMatch(styles, /\.new-chat-share-block \.divider/);
   assert.match(
     styles,
-    /\.new-chat-share-qr \{[^}]*width: 220px;[^}]*height: 220px;[^}]*background: transparent;/,
+    /\.new-chat-self-action \{[^}]*min-height: 44px;[^}]*color: var\(--accent-ink\);[^}]*font-size: 15px;[^}]*font-weight: 600;/,
   );
-  assert.match(styles, /\.new-chat-share-address \{[^}]*word-break: break-all;/);
-  assert.match(
-    styles,
-    /\.new-chat-share-title \{[^}]*margin: 0;[^}]*font-size: 15px;[^}]*font-weight: 600;[^}]*line-height: 1\.4;[^}]*color: var\(--text\);/,
-  );
+  assert.match(styles, /\.new-chat-menu \.dock-option \{[^}]*padding: 12px;[^}]*color: var\(--text\);/);
+  assert.match(styles, /\.new-chat-menu \.dock-icon \{[^}]*color: var\(--accent-ink\);/);
+  assert.match(styles, /\.new-chat-menu-list \{[^}]*gap: 10px;/);
   assert.match(styles, /\.new-chat input \{[^}]*background: var\(--input-bg\);/);
   assert.match(styles, /\.new-chat input:focus \{[^}]*box-shadow: none;/);
   assert.match(
@@ -628,7 +616,6 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
     styles,
     /\.new-chat \.new-chat-address-field \.new-chat-next \{[^}]*flex: 0 0 auto;[^}]*align-self: center;[^}]*width: auto;[^}]*height: 43px;[^}]*min-height: 43px;[^}]*padding: 0 12px;[^}]*font-size: 14px;[^}]*white-space: nowrap;/,
   );
-  assert.match(styles, /\.new-chat-copy \{[^}]*width: 100%;[^}]*min-height: 44px;/);
   assert.match(styles, /\.new-chat-send \{\s*scroll-margin-bottom: 16px;/);
   assert.ok(!styles.includes(".new-chat-steps"));
   assert.ok(!styles.includes(".new-chat-step"));
@@ -676,7 +663,7 @@ test("New chat Step 1 lookup and Step 2 send keep their canonical and error sema
   assert.match(newChat, /disabled=\{busy !== null\}/);
   assert.match(
     newChat,
-    /onChange=\{\(event\) => \{\s*setAddress\(\s*event\.target\.value\.replace\(\/\[\\r\\n\]\+\/g, ""\),\s*\);\s*setResolvedAddress\(""\);\s*setError\(""\);/,
+    /onChange=\{\(event\) => \{\s*setAddress\(\s*event\.target\.value\.replace\(\/\[\\r\\n\]\+\/g, ""\),\s*\);\s*setResolvedAddress\(""\);\s*setError\(""\);\s*setSelfAddress\(false\);/,
   );
   assert.match(
     newChat,
@@ -684,7 +671,7 @@ test("New chat Step 1 lookup and Step 2 send keep their canonical and error sema
   );
   assert.match(
     newChat,
-    /aria-describedby=\{\s*error\s*\? "keel-new-address-error"\s*: "keel-new-address-hint"\s*\}/,
+    /aria-describedby=\{\s*selfAddress\s*\? "keel-new-address-self"\s*: error\s*\? "keel-new-address-error"\s*: "keel-new-address-hint"\s*\}/,
   );
   assert.match(
     newChat,
@@ -695,17 +682,22 @@ test("New chat Step 1 lookup and Step 2 send keep their canonical and error sema
   assert.match(newChat, /if \(busy === "sending"\) \{\s*return onBack\(\);/);
   assert.match(
     newChat,
-    /if \(step === 2\) \{\s*setStep\(1\);\s*setResolvedAddress\(""\);\s*setError\(""\);\s*return;/,
+    /if \(step === 2\) \{\s*setStep\(1\);\s*setResolvedAddress\(""\);\s*setError\(""\);\s*setSelfAddress\(false\);\s*return;/,
   );
   assert.match(newChat, /return onBack\(\);/);
 });
 
-test("Share your address opens its own Chats page and back returns to the list", () => {
+test("My info opens its own Chats page and back returns to the list", () => {
   assert.match(appTabs, /openShareAddressPage/);
-  assert.match(appTabs, /onShareAddress=\{\(\) => openShareAddress\(\)\}/);
+  assert.match(appTabs, /pushShareAddressPage/);
+  assert.match(appTabs, /onMyInfo=\{\(\) => openShareAddress\(\)\}/);
   assert.match(
     appTabs,
     /function openShareAddress\(\) \{\s*setTabs\(\(current\) => openShareAddressPage\(current\)\);\s*\}/,
+  );
+  assert.match(
+    appTabs,
+    /function pushShareAddress\(\) \{\s*setTabs\(\(current\) => pushShareAddressPage\(current\)\);\s*\}/,
   );
   assert.match(
     appTabs,
@@ -717,23 +709,24 @@ test("Share your address opens its own Chats page and back returns to the list",
   assert.ok(!settings.includes("accountFromShareRef"));
   assert.ok(!settings.includes("leaveAccount"));
 
-  // The new page shows the centred identity card and round Scan / Copy / Save QR actions.
+  // My info shows the centred identity card, Copy address and Save QR.
   assert.match(
     shareScreen,
     /data-native-action="back"[\s\S]*?<h1>\{t\.shareAddress\.title\}<\/h1>/,
   );
   assert.match(shareScreen, /<AddressQr value=\{ownAddress\} \/>/);
-  assert.match(shareScreen, /share-address-card/);
+  assert.match(shareScreen, /my-info-card/);
   assert.match(shareScreen, /<AvatarImage/);
-  assert.match(shareScreen, /className="share-address-actions"/);
+  assert.match(shareScreen, /className="my-info-actions"/);
+  assert.match(shareScreen, /displayAddress\(ownAddress\)/);
   assert.match(shareScreen, /platform\.subscribeBackButton/);
-  assert.match(shareScreen, /className="content share-address"/);
+  assert.match(shareScreen, /className="content my-info"/);
   assert.match(shareScreen, /t\.profile\.loading/);
   assert.match(shareScreen, /qrPngBase64\(ownAddress\)/);
   assert.match(shareScreen, /platform\.saveImageToGallery/);
-  assert.match(styles, /\.share-address \{[^}]*display: flex;[^}]*justify-content: center;/);
-  assert.match(styles, /\.share-address-card \{[^}]*border-radius: 16px;[^}]*background: var\(--surface\);/);
-  assert.match(shareCard, /className="new-chat-share-card"/);
+  assert.ok(!shareScreen.includes("share-address-actions"));
+  assert.match(styles, /\.content\.my-info \{[^}]*display: flex;[^}]*align-items: center;[^}]*gap: 16px;/);
+  assert.match(styles, /\.my-info-card \{[^}]*border-radius: 16px;[^}]*background: var\(--surface\);/);
 
   // The Settings account page keeps its own Copy / Show QR.
   assert.match(account, /t\.account\.addressGroup/);
@@ -918,8 +911,13 @@ test("layout vocabulary is localized and old tab vocabulary is gone", () => {
     assert.ok(t.tabs.chats.length > 0);
     assert.ok(t.tabs.settings.length > 0);
     assert.ok(t.chats.newChat.length > 0);
-    assert.ok(t.chats.shareAddress.length > 0);
+    assert.ok(t.chats.myInfo.length > 0);
+    assert.ok(t.chats.myInfoDesc.length > 0);
+    assert.ok(t.chats.addSomeone.length > 0);
+    assert.ok(t.chats.addSomeoneDesc.length > 0);
     assert.ok(t.newChat.title.length > 0);
+    assert.ok(t.newChat.ownAddress.length > 0);
+    assert.ok(t.newChat.viewMyInfo.length > 0);
     assert.ok(t.newChat.sendRequest.length > 0);
     assert.ok(t.newChat.requestNote.length > 0);
     assert.ok(t.chats.requests.length > 0);
@@ -932,6 +930,7 @@ test("layout vocabulary is localized and old tab vocabulary is gone", () => {
   assert.equal(en.tabs.chats, "Chats");
   assert.equal(en.tabs.settings, "Settings");
   assert.equal(en.chats.newChat, "New chat");
+  assert.equal(en.newChat.title, "Add someone");
   assert.equal(en.newChat.sendRequest, "Send request");
   assert.equal(en.chats.requests, "Message requests");
   assert.equal(

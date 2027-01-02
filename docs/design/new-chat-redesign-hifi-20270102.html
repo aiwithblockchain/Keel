@@ -1,0 +1,1472 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-fs="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 新建聊天改造 Hi-Fi（2027-01-02）</title>
+<style>
+  /* Tokens mirror packages/ui/src/styles.css (dark :root + light overrides). Scan tokens stay dark in both themes. */
+  :root {
+    --bg: #0b1220;
+    --page-bg: #070c16;
+    --bar-bg: #0b1220;
+    --device-shell: #1b2535;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --border-control: rgba(233, 244, 242, 0.24);
+    --control-border: var(--line);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --focus-ring: #5eead4;
+    --danger-ink: #f87171;
+    --input-bg: rgba(233, 244, 242, 0.055);
+    --qr-bg: #E9F4F2;
+    --qr-fg: #0B1220;
+    --share-address-bg: #0b1220;
+    --sheet-bg: #0b1220;
+    --scrim: rgba(11, 18, 32, 0.72);
+    --shadow: rgba(0, 0, 0, 0.35);
+    --scan-fg: #e9f4f2;
+    --scan-fg-muted: rgba(233, 244, 242, 0.72);
+    --scan-fg-subtle: rgba(233, 244, 242, 0.58);
+    --scan-border: rgba(233, 244, 242, 0.18);
+    --scan-mask: rgba(5, 8, 15, 0.55);
+    --scan-card-bg: rgba(5, 8, 15, 0.82);
+    --scan-notice-bg: rgba(5, 8, 15, 0.86);
+    --scan-gradient: rgba(5, 8, 15, 0.6);
+    --scan-gradient-clear: rgba(5, 8, 15, 0);
+    --scan-corner-glow: rgba(233, 244, 242, 0.7);
+    --scan-accent: #5eead4;
+    --scan-on-accent: #0b1220;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #FFFFFF;
+    --page-bg: #e8efed;
+    --bar-bg: #FFFFFF;
+    --device-shell: #ffffff;
+    --surface: #FFFFFF;
+    --surface-2: #E9F1EF;
+    --text: #0B1220;
+    --text-body: #1F2A33;
+    --text-muted: #52616B;
+    --text-faint: #5F6E78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --border-control: #7A8791;
+    --control-border: var(--border-control);
+    --accent: #5EEAD4;
+    --accent-ink: #0B6E66;
+    --on-accent: #0B1220;
+    --accent-dim: #E3F3F0;
+    --focus-ring: #0B6E66;
+    --danger-ink: #B42318;
+    --input-bg: #EDEEEF;
+    --qr-bg: #E9F4F2;
+    --qr-fg: #0B1220;
+    --share-address-bg: #F7F9F8;
+    --sheet-bg: #FFFFFF;
+    --scrim: rgba(11, 18, 32, 0.32);
+    --shadow: rgba(11, 18, 32, 0.12);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  body {
+    margin: 0; background: var(--page-bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased; line-height: 1.5;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text-muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* ---------- Page chrome ---------- */
+  .toolbar {
+    position: sticky; top: 0; z-index: 60; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 22px; background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px); border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); letter-spacing: 0.06em; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button { border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px; cursor: pointer; min-height: 44px; min-width: 44px; }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  main { max-width: 1320px; margin: 0 auto; padding: 0 22px 64px; }
+  .hero { padding: 34px 0 8px; max-width: 1080px; }
+  .hero-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 8px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.16; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 10px; color: var(--text-body); font-size: 14.5px; line-height: 1.75; max-width: 96ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 11.5px; }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .jump-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .jump-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-body); text-decoration: none; font-size: 12px; font-weight: 600; }
+  .jump-nav a:hover { border-color: var(--line-strong); color: var(--text); }
+  .jump-nav a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .rule-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 10px; margin-top: 16px; }
+  .rule-chip { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 10px 12px; }
+  .rule-chip strong { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 2px; }
+  .rule-chip span { font-size: 12px; color: var(--text-muted); line-height: 1.55; }
+  .section { padding: 34px 0 4px; }
+  .section > h2 { margin: 0 0 4px; font-size: 22px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 18px; color: var(--text-muted); font-size: 13.5px; line-height: 1.7; max-width: 96ch; }
+  .frames { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 26px 22px; align-items: start; }
+  .frame { margin: 0; min-width: 0; }
+  .frame.wide { grid-column: 1 / -1; }
+  .frame > figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 0 2px 10px; font-size: 13px; font-weight: 650; color: var(--text); }
+  .frame > figcaption .tag { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-muted); }
+  .frame > figcaption .tag.signal { color: var(--accent-ink); border-color: var(--accent-line, var(--line-strong)); background: var(--accent-dim); }
+  .frame-note { margin: 10px 2px 0; font-size: 12px; color: var(--text-muted); line-height: 1.65; }
+  .frame-note code { font-size: 11px; }
+
+  .phone { width: 408px; max-width: 100%; padding: 10px; border-radius: 46px; background: var(--device-shell); border: 1px solid var(--line); box-shadow: 0 18px 50px var(--shadow); }
+  .phone.narrow { width: 340px; }
+  .desktop-frame { width: 100%; max-width: 880px; padding: 10px; border-radius: 18px; background: var(--device-shell); border: 1px solid var(--line); box-shadow: 0 18px 50px var(--shadow); }
+  .screen { --fs: 1; position: relative; width: 388px; max-width: 100%; height: 842px; border-radius: 36px; overflow: hidden; background: var(--bg); color: var(--text); display: flex; flex-direction: column; font-size: 16px; line-height: 1.4; }
+  .phone.narrow .screen { width: 320px; height: 568px; border-radius: 30px; }
+  .desktop-screen { width: 100%; height: 560px; border-radius: 10px; flex-direction: row; }
+  html[data-fs="2"] .screen { --fs: 2; }
+  .screen.fs-200 { --fs: 2; }
+
+  /* ---------- Shared app pieces (mirror production class names) ---------- */
+  .page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 16px 24px; }
+  .chats-head { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--bar-bg); }
+  .chats-head > h1 + * { margin-left: auto; }
+  .chats-head h1 { position: absolute; left: 50%; transform: translateX(-50%); max-width: calc(100% - 112px); min-width: 0; margin: 0; font-size: calc(20px * var(--fs)); line-height: 1.2; font-weight: 600; letter-spacing: 0.01em; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+  .icon-btn { position: relative; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text); font-size: 16px; line-height: 1; cursor: pointer; }
+  .icon-btn::after { content: ""; position: absolute; inset: -7px; }
+  .icon-btn svg { width: 24px; height: 24px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .header-cta { position: relative; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text); cursor: pointer; }
+  .header-cta::after { content: ""; position: absolute; inset: -6px; }
+  .header-cta svg { width: 18px; height: 18px; display: block; fill: currentColor; stroke: none; }
+  .header-cta[aria-expanded="true"] { background: var(--surface-2); }
+
+  .primary { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; padding: 13px 16px; border: 0; border-radius: 6px; background: var(--accent); color: var(--on-accent); font: inherit; font-size: calc(17px * var(--fs)); font-weight: 600; cursor: pointer; }
+  .secondary { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; padding: 12px 16px; border-radius: 6px; border: 1px solid var(--border-control); background: transparent; color: var(--text); font: inherit; font-size: calc(17px * var(--fs)); font-weight: 400; cursor: pointer; }
+  .ghost { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px; border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: calc(17px * var(--fs)); cursor: pointer; }
+  .screen button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .screen button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .screen button:not(:disabled):active { filter: brightness(0.92); }
+  .hint { font-size: calc(12px * var(--fs)); color: var(--text-muted); line-height: 1.5; }
+  .hint.bad { color: var(--accent-ink); }
+  .primary.disabled, .secondary.disabled { opacity: 0.45; }
+
+  /* Chats list mock */
+  .chats { display: flex; flex-direction: column; gap: 12px; }
+  .chat-list { display: flex; flex-direction: column; }
+  .chat-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 10px 4px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); text-align: left; font: inherit; cursor: default; }
+  .chat-avatar { width: 40px; height: 40px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--surface-2); color: var(--text-muted); }
+  .chat-avatar svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .chat-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .chat-row-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .chat-row-top strong { font-size: calc(16px * var(--fs)); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-row-time { font-size: calc(12px * var(--fs)); color: var(--text-muted); flex: 0 0 auto; }
+  .chat-row-sub { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: calc(13px * var(--fs)); color: var(--text-muted); overflow: hidden; white-space: nowrap; }
+  .chat-row-sub .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-badge { padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line-strong); font-size: calc(11px * var(--fs)); color: var(--text-muted); flex: 0 0 auto; }
+
+  .chats-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 48px 20px; text-align: center; color: var(--text-muted); }
+  .chats-empty strong { font-size: calc(17px * var(--fs)); font-weight: 600; color: var(--text); }
+  .chats-empty .hint { margin: 0; font-size: calc(17px * var(--fs)); line-height: 1.5; color: var(--text-muted); }
+  .empty-actions { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 260px; margin-top: 4px; }
+  .empty-cta { width: 100%; padding: 11px 20px; }
+
+  .tabbar { flex: 0 0 auto; min-height: 58px; display: flex; gap: 4px; border-top: 1px solid var(--line); background: var(--bar-bg); padding: 5px 0; }
+  .tablist { flex: 1; min-width: 0; display: flex; gap: 4px; }
+  .tab { flex: 1; min-height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 6px 4px; border: 0; border-radius: 10px; background: transparent; color: var(--text-muted); font: inherit; font-size: calc(12px * var(--fs)); cursor: default; }
+  .tab[aria-selected="true"] { color: var(--accent-ink); }
+  .tab-icon { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; color: inherit; }
+  .tab-icon svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .tab-label { font-size: calc(12px * var(--fs)); line-height: 1.2; }
+
+  /* + menu (sheet-dock) */
+  .sheet-wrap { position: absolute; inset: 0; z-index: 30; display: flex; align-items: flex-end; background: var(--scrim); }
+  .sheet { width: 100%; max-height: 82%; overflow-y: auto; overscroll-behavior: contain; background: var(--sheet-bg); border-top: 1px solid var(--border-control); border-radius: 20px 20px 0 0; padding: 10px 16px 22px; }
+  .sheet-handle { width: 36px; height: 4px; border-radius: 999px; background: var(--line-strong); margin: 0 auto 10px; }
+  .sheet-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .sheet-head h2 { margin: 0; flex: 1; font-size: calc(20px * var(--fs)); font-weight: 600; letter-spacing: 0; }
+  .sheet-dock .sheet-head .ghost { min-height: 44px; padding: 0 8px; font-size: calc(17px * var(--fs)); }
+  .new-chat-menu-list { display: flex; flex-direction: column; gap: 10px; }
+  /* .dock-option / .dock-icon are global in styles.css (shared with the Attach sheet); overrides stay scoped to .new-chat-menu. */
+  .new-chat-menu .dock-option { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 12px; border: 1px solid var(--control-border); border-radius: 14px; background: var(--surface); color: var(--text); text-align: left; font: inherit; cursor: pointer; }
+  .new-chat-menu .dock-icon { width: 36px; height: 36px; border-radius: 10px; background: var(--surface-2); display: inline-flex; align-items: center; justify-content: center; color: var(--accent-ink); flex: 0 0 auto; }
+  .new-chat-menu .dock-icon svg { width: 20px; height: 20px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .new-chat-menu .dock-option .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .new-chat-menu .dock-option strong { font-size: calc(17px * var(--fs)); font-weight: 600; line-height: 1.25; color: var(--text); }
+  .new-chat-menu .dock-option .sub { font-size: calc(13px * var(--fs)); line-height: 1.4; color: var(--text-muted); }
+  .new-chat-menu .dock-option .chev { flex: 0 0 auto; color: var(--text-muted); font-size: calc(18px * var(--fs)); line-height: 1; }
+  .desktop-screen .sheet { max-width: 480px; width: calc(100% - 48px); margin: 0 auto 24px; border-radius: 16px; border: 1px solid var(--border-control); }
+
+  /* My info page */
+  .my-info-page { background: var(--share-address-bg); }
+  .content.my-info { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 16px 16px 32px; }
+  .my-info-card { width: 100%; max-width: 340px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 20px 16px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); text-align: center; }
+  .my-info-avatar { width: 56px; height: 56px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--surface-2); color: var(--text-muted); overflow: hidden; }
+  .my-info-avatar svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .my-info-name { margin: 4px 0 0; max-width: 100%; font-size: calc(17px * var(--fs)); font-weight: 600; line-height: 1.3; color: var(--text); overflow-wrap: anywhere; }
+  .my-info-label { margin: 6px 0 0; font-size: calc(12px * var(--fs)); line-height: 1.4; color: var(--text-muted); }
+  .my-info-address { margin: 0; width: 100%; padding: 8px 10px; border-radius: 8px; background: var(--input-bg); font-size: calc(13px * var(--fs)); line-height: 1.55; color: var(--text); text-align: left; word-break: break-all; user-select: text; -webkit-user-select: text; }
+  .my-info-qr { width: 220px; height: 220px; max-width: 100%; margin: 4px auto 0; flex: 0 0 auto; color: var(--text); }
+  .my-info-qr svg { display: block; width: 100%; height: 100%; }
+  .my-info-qr path { fill: currentColor; }
+  .my-info-lede { margin: 0; max-width: 260px; font-size: calc(13px * var(--fs)); line-height: 1.55; color: var(--text-muted); }
+  .my-info-actions { width: 100%; max-width: 340px; display: flex; flex-direction: column; gap: 10px; }
+  .my-info-actions > button { min-height: 48px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+  .my-info-status { margin: 0; min-height: 18px; width: 100%; max-width: 340px; text-align: center; font-size: calc(13px * var(--fs)); line-height: 1.5; color: var(--text-body); }
+  .my-info-loading { margin: 24px 0 0; text-align: center; }
+
+  /* Add someone */
+  .new-chat { display: flex; flex-direction: column; gap: 16px; }
+  .new-chat-group { display: flex; flex-direction: column; gap: 8px; }
+  .new-chat-address-field { display: flex; align-items: center; gap: 8px; padding-right: 2px; border-radius: 6px; background: var(--input-bg); }
+  .new-chat-address-field textarea { flex: 1 1 auto; min-width: 0; min-height: 0; padding: 12px 4px 12px 14px; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: calc(16px * var(--fs)); line-height: 1.4; overflow: hidden; resize: none; word-break: break-all; }
+  .new-chat-address-field textarea::placeholder { color: var(--text-muted); }
+  .new-chat-address-field textarea:disabled { opacity: 0.55; }
+  .new-chat-next { flex: 0 0 auto; align-self: center; width: auto; min-height: 43px; padding: 0 12px; margin-right: 2px; border-radius: 6px; font-size: calc(14px * var(--fs)); white-space: nowrap; }
+  .new-chat-address-hint, .new-chat-note { margin: 0; }
+  .new-chat .hint.bad { font-size: calc(13px * var(--fs)); }
+  .new-chat-self { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
+  .new-chat-self-text { margin: 0; font-size: calc(14px * var(--fs)); line-height: 1.55; color: var(--text-body); }
+  .new-chat-self-action { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 2px; border: 0; background: none; color: var(--accent-ink); font: inherit; font-size: calc(15px * var(--fs)); font-weight: 600; cursor: pointer; }
+  .new-chat-scan { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 80px; margin: 8px 0 0; padding: 18px 14px 18px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--text); text-align: left; font: inherit; cursor: pointer; }
+  .new-chat-scan-icon { flex: 0 0 auto; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; color: var(--accent-ink); }
+  .new-chat-scan-icon svg { width: 26px; height: 26px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .new-chat-scan-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .new-chat-scan-title { font-size: calc(16px * var(--fs)); font-weight: 600; line-height: 1.3; color: var(--text); }
+  .new-chat-scan-sub { font-size: calc(13px * var(--fs)); line-height: 1.4; color: var(--text-muted); }
+  .new-chat-scan-chevron { flex: 0 0 auto; font-size: calc(20px * var(--fs)); line-height: 1; color: var(--accent-ink); }
+  .new-chat-scan:disabled { opacity: 0.55; }
+
+  .new-chat-recipient { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 12px 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  .new-chat-recipient-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .new-chat-recipient .k { font-size: calc(12px * var(--fs)); color: var(--text-muted); line-height: 1.4; }
+  .new-chat-recipient .addr { font-size: calc(15px * var(--fs)); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .new-chat-edit { min-height: 44px; padding: 0 4px 0 12px; display: inline-flex; align-items: center; border: 0; background: none; font: inherit; font-size: calc(15px * var(--fs)); font-weight: 600; color: var(--accent-ink); flex: 0 0 auto; cursor: pointer; }
+  .new-chat .field { display: flex; flex-direction: column; gap: 6px; }
+  .new-chat-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .new-chat-label label { font-size: calc(13px * var(--fs)); color: var(--text-muted); }
+  .new-chat-req { font-size: calc(12px * var(--fs)); color: var(--text-muted); font-weight: 400; }
+  .new-chat input { font: inherit; font-size: calc(16px * var(--fs)); color: var(--text); background: var(--input-bg); border: 0; border-radius: 6px; padding: 12px 14px; width: 100%; outline: none; }
+  .new-chat input::placeholder { color: var(--text-muted); }
+  .composer-limit { margin: 0; font-size: calc(12px * var(--fs)); line-height: 1.5; color: var(--text-muted); }
+  .composer-limit.over { color: var(--danger-ink); }
+  .new-chat-cta-group { display: flex; flex-direction: column; gap: 6px; }
+  .new-chat-cta-hint { margin: 0; min-height: 18px; font-size: calc(13px * var(--fs)); color: var(--text-muted); line-height: 1.5; }
+  .new-chat-cta-hint[hidden] { display: block; visibility: hidden; }
+
+  /* CH-02 pending mock */
+  .chat-head { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--bar-bg); }
+  .chat-head-avatar { width: 32px; height: 32px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--surface-2); color: var(--text-muted); }
+  .chat-head-avatar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .chat-head-text { min-width: 0; display: flex; flex-direction: column; }
+  .chat-head-name { font-size: calc(16px * var(--fs)); font-weight: 600; color: var(--text); line-height: 1.25; }
+  .chat-head-sub { font-size: calc(12px * var(--fs)); color: var(--text-muted); line-height: 1.3; }
+  .chat-demo { display: flex; flex-direction: column; gap: 12px; }
+  .pending-notice { margin: 0; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-size: calc(13px * var(--fs)); line-height: 1.55; color: var(--text-body); }
+  .bubble-row { display: flex; }
+  .bubble-row.out { justify-content: flex-end; }
+  .bubble { max-width: 78%; padding: 8px 12px; border-radius: 14px; font-size: calc(16px * var(--fs)); line-height: 1.4; }
+  .bubble.out { background: var(--accent-dim); border: 1px solid var(--accent-border, var(--line-strong)); color: var(--text); }
+  .composer-disabled { flex: 0 0 auto; margin: 0 16px 16px; padding: 12px 14px; border-radius: 10px; background: var(--input-bg); color: var(--text-muted); font-size: calc(16px * var(--fs)); }
+
+  /* Scan overlay (fixed dark in both themes) */
+  .scan-screen { position: absolute; inset: 0; z-index: 32; display: flex; flex-direction: column; overflow: hidden; color: var(--scan-fg); background: linear-gradient(160deg, #1c2833 0%, #0c121a 46%, #131c26 100%); }
+  .scan-screen::before, .scan-screen::after { content: ""; position: absolute; left: 0; right: 0; height: 60%; z-index: 0; pointer-events: none; }
+  .scan-screen::before { top: 0; background: linear-gradient(var(--scan-gradient), var(--scan-gradient-clear)); }
+  .scan-screen::after { bottom: 0; background: linear-gradient(var(--scan-gradient-clear), var(--scan-gradient)); }
+  .scan-top { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 0 16px; pointer-events: none; }
+  .scan-top h1 { position: absolute; left: 50%; transform: translateX(-50%); margin: 0; text-align: center; font-size: calc(20px * var(--fs)); font-weight: 600; color: var(--scan-fg); }
+  .scan-close { pointer-events: auto; width: 32px; height: 32px; border-radius: 50%; background: var(--scan-mask); border: 1px solid var(--scan-border); color: var(--scan-fg); font-size: 16px; }
+  .scan-close::after { content: ""; position: absolute; inset: -6px; }
+  .scan-close svg { width: 16px; height: 16px; }
+  .scan-stage { position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 0 16px; }
+  .scan-frame { position: relative; flex: none; width: 240px; height: 240px; border: 1px solid var(--scan-border); border-radius: 24px; box-shadow: 0 0 0 100vmax var(--scan-mask); }
+  .scan-corner { position: absolute; width: 22px; height: 22px; border: 2px solid var(--scan-accent); border-radius: 4px; filter: drop-shadow(0 0 1px var(--scan-corner-glow)); }
+  .scan-corner-tl { top: -1px; left: -1px; border-right: 0; border-bottom: 0; }
+  .scan-corner-tr { top: -1px; right: -1px; border-left: 0; border-bottom: 0; }
+  .scan-corner-bl { bottom: -1px; left: -1px; border-right: 0; border-top: 0; }
+  .scan-corner-br { bottom: -1px; right: -1px; border-left: 0; border-top: 0; }
+  .scan-hint { margin: 0; font-size: calc(17px * var(--fs)); line-height: 1.4; color: var(--scan-fg-muted); text-align: center; }
+  .scan-notice { position: absolute; z-index: 3; top: 64px; left: 16px; right: 16px; margin: 0; padding: 8px 12px; border-radius: 10px; background: var(--scan-notice-bg); color: var(--scan-fg); font-size: calc(15px * var(--fs)); line-height: 1.4; text-align: center; pointer-events: none; }
+  .scan-torch { flex: none; margin-top: 4px; display: flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 50%; background: var(--scan-mask); border: 1px solid var(--scan-border); color: var(--scan-fg); }
+  .scan-torch svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .scan-torch[aria-pressed="true"] { background: var(--scan-accent); border-color: var(--scan-accent); color: var(--scan-on-accent); }
+  .scan-manual { position: relative; z-index: 2; flex: none; align-self: stretch; margin: 0 16px 12px; min-height: 44px; border: 0; background: transparent; color: var(--scan-fg); font: inherit; font-size: calc(17px * var(--fs)); cursor: pointer; }
+  .scan-card-wrap { position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 24px; overflow-y: auto; }
+  .scan-card { width: 100%; max-width: 280px; display: flex; flex-direction: column; gap: 12px; padding: 18px; border: 1px solid var(--scan-border); border-radius: 16px; background: var(--scan-card-bg); }
+  .scan-card strong { font-size: calc(17px * var(--fs)); color: var(--scan-fg); }
+  .scan-card p { margin: 0; font-size: calc(15px * var(--fs)); line-height: 1.55; color: var(--scan-fg-muted); }
+  .scan-card .dialog-actions { display: flex; flex-direction: column; gap: 8px; }
+  .scan-card .ghost { color: var(--scan-fg-subtle); }
+  .scan-card .primary { background: var(--scan-accent); color: var(--scan-on-accent); }
+
+  /* Desktop shell */
+  .dt-sidebar { flex: 0 0 220px; width: 220px; display: flex; flex-direction: column; gap: 6px; padding: 18px 12px; border-right: 1px solid var(--line); background: var(--bar-bg); }
+  .dt-brand { padding: 4px 8px 6px; font-weight: 600; letter-spacing: 0.02em; font-size: 16px; }
+  .tabbar-new { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 6px; background: var(--accent); color: var(--on-accent); font: inherit; font-size: calc(17px * var(--fs)); font-weight: 600; margin-bottom: 6px; cursor: pointer; }
+  .tabbar-new svg { width: 16px; height: 16px; display: block; fill: currentColor; stroke: none; }
+  .dt-tabs { flex: 0 0 auto; flex-direction: column; gap: 6px; width: 100%; }
+  .dt-tabs .tab { flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: 10px; min-height: 44px; padding: 10px 12px; border-radius: 0; }
+  .dt-tabs .tab[aria-selected="true"] { background: var(--surface-2); }
+  .dt-tabs .tab-label { font-size: calc(15px * var(--fs)); }
+  .tabbar-address { margin-top: auto; padding: 12px 8px 2px; color: var(--text-muted); font-size: calc(12px * var(--fs)); word-break: break-all; }
+  .dt-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+
+  /* Spec cards & tables */
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 14px; }
+  .spec-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 14px 16px; }
+  .spec-card h3 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+  .spec-card p { margin: 0 0 8px; font-size: 12.5px; line-height: 1.65; color: var(--text-body); }
+  .spec-card ul { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.7; color: var(--text-body); }
+  .spec-card code { font-size: 11px; }
+  table.ct { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+  table.ct th, table.ct td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.ct th { color: var(--text-muted); font-weight: 600; white-space: nowrap; }
+  table.ct td { color: var(--text-body); }
+  table.ct td.num { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text); font-weight: 600; }
+  footer.page-foot { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-muted); line-height: 1.7; }
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 新建聊天改造 Hi-Fi<span>2027-01-02 · + 菜单 / 我的信息 / 添加对方 / 扫码层</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button type="button" id="langZh" aria-pressed="true">中</button>
+    <button type="button" id="langEn" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" id="themeDark" aria-pressed="true">Dark</button>
+    <button type="button" id="themeLight" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">Text</span>
+  <div class="seg" role="group" aria-label="Text size">
+    <button type="button" id="fs100" aria-pressed="true">100%</button>
+    <button type="button" id="fs200" aria-pressed="false">200%</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="hero-kicker">STAGE 0 · DESIGN FREEZE · 2027-01-02</div>
+    <h1><span class="zh">新建聊天改造：<code>+</code> 菜单 · 我的信息 · 添加对方</span><span class="en">New-chat redesign: + menu · My info · Add someone</span></h1>
+    <p><span class="zh">入口收敛：删除 Chats 页头左侧分享图标，页头右侧 <code>+</code> 成为唯一新建入口并弹出双选项菜单（<code>.sheet-dock</code>：我的信息 / 添加对方）；Chats 空态改为主「添加对方」+ 次「我的信息」；「我的信息」页演进旧分享页（移除扫码）；「添加对方」页删除页内分享卡并新增本人地址拦截。请求关系与扫码层语义不变。规格全文见 <code>docs/design/new-chat-redesign-hifi-20270102.md</code>，文案表见 <code>new-chat-redesign-copy-20270102.md</code>。</span><span class="en">Entry consolidation: the Chats header’s left share icon is removed; <code>+</code> on the right is the single new-chat entry and opens a two-option <code>.sheet-dock</code> menu (My info / Add someone); the Chats empty state becomes primary “Add someone” + secondary “My info”; “My info” evolves the old share page (scan removed); “Add someone” drops the in-page share card and intercepts your own address. Request semantics and the scan overlay are unchanged. Full spec: <code>docs/design/new-chat-redesign-hifi-20270102.md</code>; copy: <code>new-chat-redesign-copy-20270102.md</code>.</span></p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>390×844</strong> / 320×568 / 200% / desktop 900+</span>
+      <span class="meta-chip"><strong>占位地址</strong> KL1MYINFO… / KL1DEMO… / KL1PEER…（64 字符伪地址，非真实）</span>
+      <span class="meta-chip"><strong>占位二维码</strong> 图形示意，不编码任何地址</span>
+      <span class="meta-chip"><strong>令牌</strong> 全部复用 styles.css，无新增主题令牌</span>
+    </div>
+    <nav class="jump-nav" aria-label="Sections">
+      <a href="#sec-a"><span class="zh">A · 入口与菜单</span><span class="en">A · Entry &amp; menu</span></a>
+      <a href="#sec-b"><span class="zh">B · 我的信息</span><span class="en">B · My info</span></a>
+      <a href="#sec-c"><span class="zh">C · 添加对方</span><span class="en">C · Add someone</span></a>
+      <a href="#sec-d"><span class="zh">D · 扫码层</span><span class="en">D · Scan overlay</span></a>
+      <a href="#sec-e"><span class="zh">E · 320px / 200%</span><span class="en">E · 320px / 200%</span></a>
+      <a href="#sec-f"><span class="zh">F · 规格与对比度</span><span class="en">F · Spec &amp; contrast</span></a>
+    </nav>
+    <div class="rule-strip">
+      <div class="rule-chip"><strong><span class="zh">一个入口</span><span class="en">One entry</span></strong><span><span class="zh">Chats 页头 <code>+</code> 菜单；空态与桌面侧栏同源。</span><span class="en">Chats <code>+</code> menu; empty state and desktop sidebar share it.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">我的信息 = 展示自己</span><span class="en">My info = show yourself</span></strong><span><span class="zh">头像、昵称、地址、二维码；复制地址 / 保存二维码；无扫码。</span><span class="en">Avatar, nickname, address, QR; Copy address / Save QR; no scan.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">添加对方 = 发起请求</span><span class="en">Add someone = send a request</span></strong><span><span class="zh">地址或扫码 → 首条消息 → 待接受会话；无本人分享卡。</span><span class="en">Address or scan → first message → pending chat; no share card.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">本人地址就地拦截</span><span class="en">Own address intercepted</span></strong><span><span class="zh">不进入 Step 2，提示并给出「查看我的信息」。</span><span class="en">Never reaches Step 2; explains and offers “View my info”.</span></span></div>
+    </div>
+  </section>
+
+  <!-- ================= A · ENTRY & MENU ================= -->
+  <section class="section" id="sec-a">
+    <h2><span class="zh">A · 入口与 <code>+</code> 菜单</span><span class="en">A · Entry &amp; the + menu</span></h2>
+    <p class="lede"><span class="zh">标「可交互」的帧（A1、A3、B1、C1，<code>data-live="1"</code>）响应点击与输入：A1 点 <code>+</code> 打开菜单 → 选「我的信息」或「添加对方」进入对应页 → 页头返回回到 Chats；我的信息可点「复制地址 / 保存二维码」；添加对方可输入地址点「下一步」（输入 A1 里「我的信息」显示的本人占位地址会触发本人地址拦截），拦截块点「查看我的信息」进入我的信息页后，返回回到「添加对方」Step 1 并保留已输入的地址与拦截提示；Step 2 输入消息点「发送请求」会示意进入待接受会话。A2 / A4 的菜单可开关；其余帧为固定状态快照，按钮不改变画面。</span><span class="en">Frames marked interactive (A1, A3, B1, C1 — <code>data-live="1"</code>) respond to clicks and typing: on A1, tap <code>+</code> to open the menu, pick My info or Add someone, and use the header back to return to Chats; copy/save work on My info; typing an address and tapping Next advances (typing the own placeholder address shown on My info triggers the own-address interception), and View my info pushes My info whose back returns to Add someone Step 1 with the typed address and interception kept; Send request on Step 2 leads to the pending-chat mock. The menu toggles on A2 / A4; all other frames are fixed state snapshots whose controls do not change the screen.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chats" data-menu="closed" data-live="1" data-idx="a1">
+        <figcaption><span class="tag signal">A1</span><span class="zh">Chats 根页（可交互）· 无左侧分享图标 · 右侧 Lock + <code>+</code></span><span class="en">Chats root (interactive) · no left share icon · Lock + + on the right</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">页头：标题绝对居中；右侧 <code>.chats-lock</code> + <code>.header-cta</code>（<code>aria-haspopup="dialog"</code>、<code>aria-expanded</code>）。点 <code>+</code> 弹底部弹层；Esc / 遮罩 / 关闭回焦 <code>+</code>。</span><span class="en">Header: centered title; right side <code>.chats-lock</code> + <code>.header-cta</code> (<code>aria-haspopup="dialog"</code>, <code>aria-expanded</code>). <code>+</code> opens the bottom sheet; Esc / scrim / Close return focus to <code>+</code>.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chats" data-menu="open" data-idx="a2">
+        <figcaption><span class="tag signal">A2</span><span class="zh"><code>+</code> 菜单打开态（首项「我的信息」聚焦）</span><span class="en">+ menu open (first option focused)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh"><code>.sheet-wrap[role="dialog"][aria-modal="true"][aria-labelledby="chats-new-menu-title"][id="chats-new-menu"]</code> &gt; <code>.sheet.sheet-dock.new-chat-menu</code>：handle 36×4；标题「新建聊天」20/600 + 关闭 ghost（<code>data-native-close</code>）；列表 <code>.dock-group[role="menu"]</code> 内两个 <code>button.dock-option[role="menuitem"]</code>（图标盒 36 + 标题 17/600 + 说明 13 + chevron；微调样式限定在 <code>.new-chat-menu</code> 作用域）。↑/↓ / Home/End 在两项间移动（roving tabindex），Tab 只在关闭与当前选项之间循环，Enter 激活；遮罩（新增点击关闭）/ 关闭 / Esc / 系统返回关闭并回焦。</span><span class="en"><code>.sheet-wrap[role="dialog"][aria-modal="true"][aria-labelledby="chats-new-menu-title"][id="chats-new-menu"]</code> &gt; <code>.sheet.sheet-dock.new-chat-menu</code>: 36×4 handle; 20/600 title + Close ghost (<code>data-native-close</code>); two <code>button.dock-option[role="menuitem"]</code> rows inside <code>.dock-group[role="menu"]</code> (36 icon box + 17/600 title + 13 sub + chevron; overrides scoped to <code>.new-chat-menu</code>). ↑/↓ / Home/End move between options (roving tabindex), Tab cycles only between Close and the active option, Enter activates; scrim (new click-to-close) / Close / Esc / back closes and restores focus.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chats" data-menu="closed" data-empty="1" data-live="1" data-idx="a3">
+        <figcaption><span class="tag">A3</span><span class="zh">Chats 空态（主「添加对方」+ 次「我的信息」）</span><span class="en">Chats empty (primary Add someone + secondary My info)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">空态不展示完整地址或二维码；主按钮「添加对方」→ 添加对方页，次按钮「我的信息」→ 我的信息页（均可点，返回回空态）。说明文案同步为两个动作。</span><span class="en">Empty state shows no address or QR; primary → Add someone, secondary → My info (both clickable, back returns here). The body copy covers both actions.</span></p>
+      </figure>
+
+      <figure class="frame wide" data-screen="desktop" data-menu="open" data-idx="a4">
+        <figcaption><span class="tag">A4</span><span class="zh">桌面 ≥900px：侧栏 <code>New chat</code> 弹同一菜单（居中底部卡片）</span><span class="en">Desktop ≥900px: sidebar New chat opens the same menu (centered bottom card)</span></figcaption>
+        <div class="desktop-frame"><div class="screen desktop-screen"></div></div>
+        <p class="frame-note"><span class="zh">侧栏 220px（品牌 / <code>New chat</code> 主按钮 / Chats·Settings / 底部地址）；点击 <code>New chat</code> 弹同一 <code>.sheet-dock</code>，桌面下为 <code>max-width 480</code> 居中底部卡片（圆角 16、四周描边、margin-bottom 24）。可点 <code>+</code> 或侧栏按钮开关。</span><span class="en">220px sidebar (brand / New chat primary / Chats·Settings / address); clicking New chat opens the same <code>.sheet-dock</code>, rendered on desktop as a centered bottom card (max-width 480, radius 16, full border, margin-bottom 24). Toggle with + or the sidebar button.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= B · MY INFO ================= -->
+  <section class="section" id="sec-b">
+    <h2><span class="zh">B · 「我的信息 / My info」页</span><span class="en">B · My info page</span></h2>
+    <p class="lede"><span class="zh">演进旧 <code>ShareAddressScreen</code>：全屏子页（返回 + 标题，隐藏底部 tab），居中身份卡 + 卡下主/次按钮 + 状态行；移除扫码动作。B1 可点「复制地址 / 保存二维码」查看状态行反馈。</span><span class="en">Evolves <code>ShareAddressScreen</code>: full-screen subpage (back + title, tab bar hidden), centered identity card + primary/secondary actions below + status line; scan removed. B1 is clickable to preview the status line.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="myinfo" data-live="1" data-idx="b1">
+        <figcaption><span class="tag signal">B1</span><span class="zh">默认（有昵称与头像）</span><span class="en">Default (nickname + avatar)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">卡片：头像 56 → 昵称 17/600 → 「我的 Keel 地址」12 → 可选中完整地址（13 mono、<code>--input-bg</code> 块、折行）→ 220×220 二维码（透明底、模块 <code>--text</code>）→ 说明 13。卡下：主「复制地址」48 + 次「保存二维码」48 + <code>role="status"</code> 行。</span><span class="en">Card: 56 avatar → 17/600 nickname → 12 “My Keel address” → selectable full address (13 mono on <code>--input-bg</code>, wraps) → 220×220 QR (transparent, modules <code>--text</code>) → 13 lede. Below: 48px primary Copy address + 48px secondary Save QR + <code>role="status"</code> line.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="myinfo" data-status="copied" data-idx="b2">
+        <figcaption><span class="tag">B2</span><span class="zh">复制成功状态行</span><span class="en">Copy success status</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">状态行「已复制 / Copied」，2400ms 后清空；失败为「复制失败，请手动选择文本。」（复用 <code>settings.address.copied/copyFailed</code>）。</span><span class="en">Status line “Copied”, cleared after 2400ms; failure shows the existing copyFailed text.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="myinfo" data-status="saved" data-idx="b3">
+        <figcaption><span class="tag">B3</span><span class="zh">保存成功状态行</span><span class="en">Save success status</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">保存中按钮禁用；成功「已保存到相册 / Saved to Photos」；失败「二维码保存失败 / Couldn’t save the QR code.」。</span><span class="en">Save button disabled while saving; success “Saved to Photos”; failure “Couldn’t save the QR code.”.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="myinfo" data-loading="1" data-idx="b4">
+        <figcaption><span class="tag">B4</span><span class="zh">地址未就绪（加载态）</span><span class="en">Address not ready (loading)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">仅显示 <code>role="status"</code>「正在加载资料…」；两个按钮禁用；不显示空卡。</span><span class="en">Only the <code>role="status"</code> “Loading profile…” line; both buttons disabled; no empty card.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="myinfo" data-noprofile="1" data-idx="b5">
+        <figcaption><span class="tag">B5</span><span class="zh">profileGet 失败回退（短地址 + 默认头像）</span><span class="en">profileGet failed fallback (short address + default avatar)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">资料失败不阻塞地址与二维码：昵称回退短地址（<code>peerTitle</code>），头像回退默认派生头像（id 0 占位）；不显示错误。</span><span class="en">Profile failure never blocks address or QR: name falls back to the short address (<code>peerTitle</code>), avatar to the derived default (id 0 placeholder); no error shown.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="myinfo" data-status="saveFailed" data-idx="b6">
+        <figcaption><span class="tag">B6</span><span class="zh">保存失败状态行</span><span class="en">Save failure status</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">保存失败与复制失败共用同一状态行（同一帧可切换文案，见文案表 5.4）。</span><span class="en">Save and copy failures share the same status line (copy table §5.4).</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= C · ADD SOMEONE ================= -->
+  <section class="section" id="sec-c">
+    <h2><span class="zh">C · 「添加对方 / Add someone」页</span><span class="en">C · Add someone page</span></h2>
+    <p class="lede"><span class="zh">Step 1 标题「添加对方」，保留地址输入区与扫码整行，删除页内本人分享卡，新增本人地址拦截；Step 2 标题「发送请求」，其余结构与错误/成功语义沿用。C1 可交互（输入地址点下一步；输入本人占位地址触发拦截；拦截块「查看我的信息」进入我的信息页后，返回回到本页 Step 1 并保留已输入的地址与拦截提示）。</span><span class="en">Step 1 is titled “Add someone”, keeps the address field and scan row, drops the in-page share card and adds own-address interception; Step 2 is titled “Send request” with all other structure and error/success semantics unchanged. C1 is interactive (type an address and tap Next; the own placeholder triggers interception; View my info opens My info whose back returns to this Step 1 with the typed address and interception kept).</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="add" data-step="1" data-live="1" data-idx="c1">
+        <figcaption><span class="tag signal">C1</span><span class="zh">Step 1 空（可交互）</span><span class="en">Step 1 empty (interactive)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">多行自适应 textarea + 内嵌「下一步」（空地址禁用）；默认 helper「应用不会猜测或自动更正地址。」；扫码整行仅在扫码能力可用时渲染。页内不再有本人二维码/地址/复制卡。</span><span class="en">Auto-growing textarea + embedded Next (disabled when empty); default helper; scan row only when scan is available. No own QR/address/copy card on this page.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="1" data-address="KL1PEEREXAMPL" data-idx="c2">
+        <figcaption><span class="tag">C2</span><span class="zh">Step 1 已输入（「下一步」启用）</span><span class="en">Step 1 filled (Next enabled)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">输入即清除错误/拦截；Enter 等价点击「下一步」（忽略 IME 组字）；长地址在框内折行并增高。</span><span class="en">Typing clears errors/interception; Enter equals Next (IME composition ignored); long addresses wrap and grow the field.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="1" data-address="KL1PEEREXAMPLE" data-busy="checking" data-idx="c3">
+        <figcaption><span class="tag">C3</span><span class="zh">校验中（输入与扫码禁用）</span><span class="en">Checking (input and scan disabled)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">地址框禁用；按钮显示「正在校验地址…」并禁用；扫码行禁用；结果到达后进入 Step 2 或下方报错。</span><span class="en">Address field disabled; button reads “Checking address…” and is disabled; scan row disabled; on result, Step 2 or an inline error.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="1" data-address="KL1NOTFOUND" data-error="notFound" data-idx="c4">
+        <figcaption><span class="tag">C4</span><span class="zh">错误：此地址没有 Keel 账号</span><span class="en">Error: no Keel account at this address</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">字段下就近 <code>role="alert"</code>，替换 helper；<code>aria-invalid</code> + <code>aria-describedby</code> 指向错误；输入即清错。另有无效地址 / 校验失败两种文案（见文案表 5.5）。</span><span class="en">Inline <code>role="alert"</code> replaces the helper; <code>aria-invalid</code> + <code>aria-describedby</code>; typing clears it. Invalid-address and check-failed variants in copy table §5.5.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="1" data-address="KL1PEEREXAMPLE" data-error="network" data-idx="c5">
+        <figcaption><span class="tag">C5</span><span class="zh">错误：网络错误（离线仍可进入页面）</span><span class="en">Error: network error (page still reachable offline)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">离线不全局禁用页面；点击「下一步」查询后报「网络错误，请重试。」，留在 Step 1。</span><span class="en">Offline never disables the page; Next reports the network error and stays on Step 1.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="1" data-self="1" data-address="KL1MYINFOEXAMPLEMYINFOEXAMPLEMYINFOEXAMPLEMYINFOEXAMPLEMYINFOEXA" data-idx="c6">
+        <figcaption><span class="tag signal">C6</span><span class="zh">本人地址拦截（不进入 Step 2）</span><span class="en">Own-address interception (never reaches Step 2)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">规范化后等于本人地址：不发请求、不前进；<code>.new-chat-self</code>（<code>role="alert"</code>，<code>--surface-2</code> 底 + <code>--line</code> 边）+「查看我的信息 ›」→ 压栈到我的信息页，返回保留本页输入。</span><span class="en">Normalized address equals own: no lookup, no advance; <code>.new-chat-self</code> (<code>role="alert"</code>, <code>--surface-2</code> + <code>--line</code>) + “View my info ›” pushes My info; back returns with the input kept.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="1" data-noscan="1" data-idx="c7">
+        <figcaption><span class="tag">C7</span><span class="zh">Step 1 无扫码能力（不渲染扫码行）</span><span class="en">Step 1 without scan capability (row omitted)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh"><code>scanEntryAvailable</code> 为假（桌面 / 无相机 / 壳未接扫码）时不渲染 <code>.new-chat-scan</code>，其余不变。</span><span class="en">When <code>scanEntryAvailable</code> is false (desktop / no camera / shell without scan), <code>.new-chat-scan</code> is not rendered; everything else stays.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="2" data-idx="c8">
+        <figcaption><span class="tag">C8</span><span class="zh">Step 2 空消息（标题「发送请求」）</span><span class="en">Step 2 empty message (title “Send request”)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">收件人摘要仅短地址 + 修改；字段「第一条消息 · 必填」；说明请求语义；发送按钮禁用，CTA 下提示槽可见。</span><span class="en">Recipient summary shows only the short address + Change; “First message · Required”; request note; Send disabled with the CTA hint visible.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="2" data-text="你好，想和你认识一下。" data-idx="c9">
+        <figcaption><span class="tag">C9</span><span class="zh">Step 2 已输入（发送启用）</span><span class="en">Step 2 filled (Send enabled)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">有消息后 CTA 提示隐藏但保留槽位（<code>visibility: hidden</code>），避免按钮跳动。</span><span class="en">With text, the CTA hint hides but keeps its slot (<code>visibility: hidden</code>) so the button does not jump.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="2" data-text="你好，想和你认识一下。" data-busy="sending" data-idx="c10">
+        <figcaption><span class="tag">C10</span><span class="zh">发送中</span><span class="en">Sending</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">按钮「正在发送…」禁用；返回直接离开页面、不重发；同一地址 + 文本复用 client id。</span><span class="en">Button reads “Sending…” and is disabled; back leaves without resending; the same address + text reuses the client id.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="2" data-text="你好，想和你认识一下。" data-error="failed" data-idx="c11">
+        <figcaption><span class="tag">C11</span><span class="zh">发送失败（留在 Step 2 可重试）</span><span class="en">Send failed (stays on Step 2, retryable)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">按钮上方 <code>role="alert"</code>「发送失败，请重试。」；保留文本与 client id。</span><span class="en"><code>role="alert"</code> above the button; text and client id are kept.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="2" data-text="你好，想和你认识一下。" data-error="blocked" data-idx="c12">
+        <figcaption><span class="tag">C12</span><span class="zh">被拉黑（blocked）</span><span class="en">Blocked by peer</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">服务端 <code>BLOCKED</code> 或 <code>failureKind: "blocked"</code> → 「你已经被拉黑，无法发送建立会话的请求。」。</span><span class="en">Server <code>BLOCKED</code> or <code>failureKind: "blocked"</code> → the blocked copy.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="2" data-text="你好，想和你认识一下。" data-error="blockedOwn" data-idx="c13">
+        <figcaption><span class="tag">C13</span><span class="zh">自己拉黑（blockedOwn）</span><span class="en">Blocked by you (blockedOwn)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">本地黑名单命中本人拉黑 → 「消息无法送达：你已拉黑对方，无法发送建立会话的请求。解除拉黑后可重新发送。」；本地读取失败回退通用 blocked 文案（fail-closed）。</span><span class="en">Local block list hit → the blockedOwn copy; a failed local read falls back to the generic blocked copy (fail-closed).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="2" data-text="这是一条接近上限的长消息……" data-limit="over" data-idx="c14">
+        <figcaption><span class="tag">C14</span><span class="zh">超出上限（约 3.7 KiB）</span><span class="en">Over the ~3.7 KiB limit</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">字段下 <code>composer-limit.over</code>（<code>role="status"</code>）说明超限；发送禁用、不自动截断；接近上限用同一槽位普通色提示。</span><span class="en"><code>composer-limit.over</code> (<code>role="status"</code>) under the field; Send disabled, no auto-truncation; near-limit uses the same slot in muted color.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="pending" data-idx="c15">
+        <figcaption><span class="tag">C15</span><span class="zh">成功态示意：打开 CH-02 待接受会话（沿用现有）</span><span class="en">Success mock: opens CH-02 pending chat (existing behaviour)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">发送成功即打开该会话（<code>relation: "requested"</code>）：顶部等待说明、输入区禁用并显示「等待对方接受…」、Chats 列表该会话带「待接受」徽标；不额外弹窗、不提供取消。</span><span class="en">On success the conversation opens (<code>relation: "requested"</code>): waiting notice, disabled composer “Waiting for acceptance…”, Pending badge in Chats; no extra dialog, no cancel.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= D · SCAN ================= -->
+  <section class="section" id="sec-d">
+    <h2><span class="zh">D · 扫码层关键状态示意（沿用现有，固定深色）</span><span class="en">D · Scan overlay key states (unchanged, fixed dark)</span></h2>
+    <p class="lede"><span class="zh">扫码只从「添加对方」Step 1 的扫码行进入；成功回填地址并留在 Step 1、不自动前进；手动输入返回并聚焦地址框。背景为示意（真实相机预览由壳侧原生层承载，WebView 透明）。取景框 240（<code>min(240, available − 170)</code>，下限 160）。</span><span class="en">Scan is entered only from the Add someone scan row; success fills the address and stays on Step 1 without advancing; manual entry returns and focuses the field. The backdrop is illustrative (the real camera preview is a native layer under a transparent WebView). Frame 240 (<code>min(240, available − 170)</code>, floor 160).</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="scan" data-phase="preview" data-torch="1" data-idx="d1">
+        <figcaption><span class="tag">D1</span><span class="zh">预览中（取景框 + 提示 + 手电筒 + 手动输入）</span><span class="en">Previewing (frame + hint + torch + manual)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">顶栏关闭按钮 32（热区 44）+ 居中标题；四角 22px accent 角标；提示 17；手电筒 56 圆形（仅能力可用时）；底部「手动输入地址」。</span><span class="en">32px close button (44 hit) + centered title; 22px accent corners; 17px hint; 56px round torch (when capable); bottom manual entry.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="denied" data-idx="d2">
+        <figcaption><span class="tag">D2</span><span class="zh">相机权限已关闭</span><span class="en">Camera access off</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">卡片 <code>role="alert"</code>：标题 17 + 正文 15；主「打开设置」+ ghost「手动输入地址」。</span><span class="en"><code>role="alert"</code> card: 17 title + 15 body; primary Open Settings + ghost manual entry.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="restricted" data-idx="d3">
+        <figcaption><span class="tag">D3</span><span class="zh">相机被系统限制</span><span class="en">Camera access restricted</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">设备管理 / 家长控制限制：文案改为 restricted；仍给「打开设置」与手动输入。</span><span class="en">Device-management / parental restriction copy; still offers Open Settings and manual entry.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="unavailable" data-idx="d4">
+        <figcaption><span class="tag">D4</span><span class="zh">相机不可用</span><span class="en">Camera unavailable</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">无可用相机：仅 ghost「手动输入地址」。</span><span class="en">No usable camera: only the ghost manual entry.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="failed" data-idx="d5">
+        <figcaption><span class="tag">D5</span><span class="zh">相机启动失败</span><span class="en">Couldn’t start the camera</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">可重试：主「重试」+ ghost「手动输入地址」。</span><span class="en">Retryable: primary Try again + ghost manual entry.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="error" data-idx="d6">
+        <figcaption><span class="tag">D6</span><span class="zh">无法读取相机权限</span><span class="en">Couldn’t check camera access</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">读取权限异常：主「重试」+ ghost「手动输入地址」。</span><span class="en">Permission read error: primary Try again + ghost manual entry.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="preview" data-torch="1" data-notice="own" data-idx="d7">
+        <figcaption><span class="tag">D7</span><span class="zh">提示：这是你自己的地址（status）</span><span class="en">Notice: your own address (status)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">顶部提示条 <code>role="status"</code>，3s 自动消失；取景继续，不关闭。</span><span class="en">Top notice <code>role="status"</code>, auto-hides after 3s; scanning continues.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="preview" data-torch="1" data-notice="multiple" data-idx="d8">
+        <figcaption><span class="tag">D8</span><span class="zh">提示：画面里有多个二维码（status）</span><span class="en">Notice: more than one code in view (status)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">同一组码只播报一次（canonical 集合变化才重新提示）。</span><span class="en">Announced once per canonical set; re-announces only when the set changes.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="preview" data-torch="1" data-notice="notKeel" data-idx="d9">
+        <figcaption><span class="tag">D9</span><span class="zh">提示：这不是 Keel 地址（alert）</span><span class="en">Notice: not a Keel address (alert)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh"><code>role="alert"</code>；继续取景。</span><span class="en"><code>role="alert"</code>; preview continues.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="preview" data-torch="1" data-notice="badChecksum" data-idx="d10">
+        <figcaption><span class="tag">D10</span><span class="zh">提示：地址校验失败（alert）</span><span class="en">Notice: address didn’t verify (alert)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">内核 <code>addressValidate</code> 校验失败；<code>role="alert"</code>；继续取景。</span><span class="en">Kernel <code>addressValidate</code> failed; <code>role="alert"</code>; preview continues.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= E · RESPONSIVE ================= -->
+  <section class="section" id="sec-e">
+    <h2><span class="zh">E · 320px 宽 / 200% 字号</span><span class="en">E · 320px width / 200% text</span></h2>
+    <p class="lede"><span class="zh">工具栏 200% 可切换全部帧；E4–E7 固定 200% 便于对照。所有容器不写死高度，说明/地址/按钮可折行，无横向溢出。</span><span class="en">The toolbar 200% toggle scales every frame; E4–E7 are fixed at 200% for comparison. No fixed heights; notes, addresses and buttons wrap; no horizontal overflow.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chats" data-menu="open" data-idx="e1">
+        <figcaption><span class="tag">E1</span><span class="zh">320px · Chats + 菜单</span><span class="en">320px · Chats + menu</span></figcaption>
+        <div class="phone narrow"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">320 宽：标题居中不截断；菜单两行说明可折行；无横向溢出。</span><span class="en">At 320px the title stays centered; option descriptions wrap; no horizontal overflow.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="myinfo" data-idx="e2">
+        <figcaption><span class="tag">E2</span><span class="zh">320px · 我的信息</span><span class="en">320px · My info</span></figcaption>
+        <div class="phone narrow"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">卡片内宽 256 ≥ 220，二维码不缩小；地址折 4 行；页面纵向滚动。</span><span class="en">Card inner width 256 ≥ 220 so the QR keeps its size; address wraps to 4 lines; page scrolls.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="1" data-self="1" data-address="KL1MYINFOEXAMPLEMYINFOEXAMPLEMYINFOEXAMPLEMYINFOEXAMPLEMYINFOEXA" data-idx="e3">
+        <figcaption><span class="tag">E3</span><span class="zh">320px · 添加对方（本人地址拦截）</span><span class="en">320px · Add someone (own address)</span></figcaption>
+        <div class="phone narrow"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">拦截块文字折行；「查看我的信息」保持 44px 热区；扫码行不溢出。</span><span class="en">Interception text wraps; “View my info” keeps a 44px target; scan row does not overflow.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chats" data-menu="open" data-idx="e4">
+        <figcaption><span class="tag">E4</span><span class="zh">200% · 菜单</span><span class="en">200% · Menu</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">标题 20→40、选项标题 17→34、说明 13→26；行高随内容增长，可滚动。</span><span class="en">Title 20→40, option title 17→34, sub 13→26; rows grow and scroll.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="myinfo" data-idx="e5">
+        <figcaption><span class="tag">E5</span><span class="zh">200% · 我的信息</span><span class="en">200% · My info</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">标签/地址/说明/按钮文字折行；二维码保持 220；页面纵向滚动。</span><span class="en">Label, address, lede and buttons wrap; QR stays 220; page scrolls.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="add" data-step="2" data-text="你好，想和你认识一下。" data-idx="e6">
+        <figcaption><span class="tag">E6</span><span class="zh">200% · 添加对方 Step 2</span><span class="en">200% · Add someone Step 2</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">收件人短地址单行省略；请求说明与按钮折行增高；不截断。</span><span class="en">Recipient short address ellipsizes; request note and button wrap and grow; nothing clips.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="scan" data-phase="denied" data-idx="e7">
+        <figcaption><span class="tag">E7</span><span class="zh">200% · 扫码卡片</span><span class="en">200% · Scan card</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">卡片 max-width 280，正文与按钮折行增高，<code>.scan-card-wrap</code> 可纵向滚动。</span><span class="en">Card max-width 280; body and buttons wrap and grow; <code>.scan-card-wrap</code> scrolls.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= F · SPEC ================= -->
+  <section class="section" id="sec-f">
+    <h2><span class="zh">F · 规格摘要与对比度实测</span><span class="en">F · Spec summary &amp; measured contrast</span></h2>
+    <div class="spec-grid">
+      <div class="spec-card">
+        <h3><span class="zh">信息架构</span><span class="en">Information architecture</span></h3>
+        <ul>
+          <li><span class="zh">Chats 页头：标题居中 + 右侧 Lock now + <code>+</code>；左侧分享图标删除。</span><span class="en">Chats header: centered title + Lock now + <code>+</code>; left share icon removed.</span></li>
+          <li><span class="zh"><code>+</code> 菜单：我的信息（上）/ 添加对方（下）；桌面侧栏 <code>New chat</code> 弹同一菜单；消息链接预填与深链直接进「添加对方」。</span><span class="en"><code>+</code> menu: My info (top) / Add someone (bottom); desktop sidebar opens the same menu; link prefill and deep links go straight to Add someone.</span></li>
+          <li><span class="zh">空态：主「添加对方」+ 次「我的信息」；收到的请求仍走 Chats 请求条 → RequestsScreen。</span><span class="en">Empty: primary Add someone + secondary My info; incoming requests stay in the Chats request banner → RequestsScreen.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">为什么用 <code>.sheet-dock</code> 而不是锚定浮层</span><span class="en">Why <code>.sheet-dock</code>, not an anchored popover</span></h3>
+        <ul>
+          <li><span class="zh">iOS 原生导航下 <code>.chats-head</code> 隐藏，<code>+</code> 由 UIKit 绘制并只回放隐藏 web 按钮的 click，WebView 拿不到它的实时矩形。</span><span class="en">Under iOS native nav, <code>.chats-head</code> is hidden and <code>+</code> is a UIKit button that only replays a hidden web click; the WebView has no live rect for it.</span></li>
+          <li><span class="zh"><code>OVERLAY_SELECTOR</code> 已含 <code>.sheet-wrap</code>，打开时原生栏自动让位；三端同一结构、同一焦点与关闭逻辑。</span><span class="en"><code>OVERLAY_SELECTOR</code> already includes <code>.sheet-wrap</code> so native bars yield; one structure and one focus/close model on all three platforms.</span></li>
+          <li><span class="zh">桌面 ≥900px 为居中底部卡片（max-width 480、圆角 16、四周描边）。</span><span class="en">Desktop ≥900px uses a centered bottom card (max-width 480, radius 16, full border).</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">我的信息页</span><span class="en">My info page</span></h3>
+        <ul>
+          <li><span class="zh">全屏子页（<code>shareAddress</code> kind 复用），隐藏底部 tab，支持系统返回与 iOS 左缘滑动返回。</span><span class="en">Full-screen subpage (reuses the <code>shareAddress</code> kind), tab bar hidden, system back and iOS edge swipe supported.</span></li>
+          <li><span class="zh">头像 56 + 昵称（回退短地址）+ 标签 + 可选中地址块 + 220 QR + 说明；主「复制地址」+ 次「保存二维码」+ <code>role="status"</code>。地址块按 <code>displayAddress(ownAddress)</code> 大写显示（旧页为原样小写）。</span><span class="en">56 avatar + nickname (short-address fallback) + label + selectable address block + 220 QR + lede; primary Copy address + secondary Save QR + <code>role="status"</code>. The address block shows <code>displayAddress(ownAddress)</code> in uppercase (the old page showed the raw lowercase value).</span></li>
+          <li><span class="zh">移除扫码；<code>profileGet</code> 失败静默回退；地址未就绪显示加载态并禁用按钮。</span><span class="en">Scan removed; <code>profileGet</code> failure falls back silently; loading state disables both buttons.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">添加对方页</span><span class="en">Add someone page</span></h3>
+        <ul>
+          <li><span class="zh">Step 1 标题「添加对方」，Step 2 标题「发送请求」（复用 <code>newChat.sendRequest</code>）。</span><span class="en">Step 1 title “Add someone”, Step 2 title “Send request” (reuses <code>newChat.sendRequest</code>).</span></li>
+          <li><span class="zh">删除页内分享卡与 <code>ShareAddressCard</code>；本人地址拦截在 <code>directoryLookup</code> 之前，命中不发请求、不进 Step 2。</span><span class="en">Share card and <code>ShareAddressCard</code> removed; own-address interception runs before <code>directoryLookup</code> with no request and no Step 2.</span></li>
+          <li><span class="zh">「查看我的信息」用新的 <code>pushShareAddressPage</code> 压栈，返回保留输入；扫码成功回填并留在 Step 1。</span><span class="en">“View my info” pushes via a new <code>pushShareAddressPage</code>; back keeps the input; scan success fills the field and stays on Step 1.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">无障碍与焦点</span><span class="en">Accessibility &amp; focus</span></h3>
+        <ul>
+          <li><span class="zh"><code>+</code>：<code>aria-haspopup="dialog"</code>、<code>aria-controls</code>、<code>aria-expanded</code>；弹层 <code>.sheet-wrap[role="dialog"][aria-modal="true"][aria-labelledby="chats-new-menu-title"]</code>；列表 <code>[role="menu"]</code> + 选项 <code>button[role="menuitem"]</code>；关闭 ghost 带 <code>data-native-close</code>（iOS 原生叠加关闭按钮依赖它）。</span><span class="en"><code>+</code>: <code>aria-haspopup="dialog"</code>, <code>aria-controls</code>, <code>aria-expanded</code>; sheet <code>.sheet-wrap[role="dialog"][aria-modal="true"][aria-labelledby="chats-new-menu-title"]</code>; list <code>[role="menu"]</code> + options <code>button[role="menuitem"]</code>; Close ghost carries <code>data-native-close</code> (the iOS native overlay close depends on it).</span></li>
+          <li><span class="zh">复用 <code>useDialogFocus</code> + <code>useMenuKeyboard</code>（只认 <code>[role="menuitem"]</code>）：打开聚焦首项；↑/↓ 循环、Home/End（roving tabindex）；Enter/Space 激活；Tab 只在关闭与当前选项之间循环；Esc / 遮罩点击（新增实现）/ 系统返回关闭并回焦触发元素；打开时并入 <code>modalOpen</code> 使底层 <code>inert</code>（<code>.sheet-wrap</code> 不会自动 inert）。</span><span class="en">Reuses <code>useDialogFocus</code> + <code>useMenuKeyboard</code> (which only match <code>[role="menuitem"]</code>): focus first option on open; ↑/↓ cycle, Home/End (roving tabindex); Enter/Space activates; Tab cycles only between Close and the active option; Esc / scrim click (new implementation) / back closes and restores focus; opening folds into <code>modalOpen</code> so the background is <code>inert</code> (the <code>.sheet-wrap</code> alone does not inert anything).</span></li>
+          <li><span class="zh">错误与拦截块 <code>role="alert"</code>；拦截块不置 <code>aria-invalid</code>；触控 ≥ 44（Android 48）。</span><span class="en">Errors and interception use <code>role="alert"</code>; interception does not set <code>aria-invalid</code>; targets ≥ 44 (Android 48).</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">壳侧与页面 kind</span><span class="en">Shell &amp; page kinds</span></h3>
+        <ul>
+          <li><span class="zh">预计无 Swift / Kotlin 改动：iOS 原生栏按钮由 DOM <code>[data-native-action]</code> 自动派生，删除 <code>share</code> 后原生左按钮自动消失；<code>newChat</code> 回放 click 打开菜单。</span><span class="en">No Swift / Kotlin changes expected: iOS native buttons derive from DOM <code>[data-native-action]</code>; removing <code>share</code> removes the native left button; <code>newChat</code> replays the click that opens the menu.</span></li>
+          <li><span class="zh">页面 kind 复用 <code>shareAddress</code> / <code>new</code>；<code>pageHidesTabs</code> 与 <code>edgeSwipeRouteCovered</code> 已覆盖；新增 <code>pushShareAddressPage</code>。</span><span class="en">Kinds reuse <code>shareAddress</code> / <code>new</code>; <code>pageHidesTabs</code> and <code>edgeSwipeRouteCovered</code> already cover them; add <code>pushShareAddressPage</code>.</span></li>
+          <li><span class="zh">退役：Chats 页头 <code>share</code> 动作、<code>AppTabs</code> 两段分享页扫码 effect、<code>ShareAddressCard.tsx</code>（<code>src</code> 仅 <code>NewChatScreen.tsx</code> 引用；测试 <code>shareAddress.test.ts</code>、<code>layoutRedesign.test.ts</code> 仍引用旧组件/旧结构，须同批更新或删除）。</span><span class="en">Retire: the Chats header <code>share</code> action, the two share-page scan effects in <code>AppTabs</code>, and <code>ShareAddressCard.tsx</code> (only <code>NewChatScreen.tsx</code> references it in <code>src</code>; tests <code>shareAddress.test.ts</code> and <code>layoutRedesign.test.ts</code> still assert the old component/structure and must be updated or removed in the same batch).</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="margin:26px 0 4px;font-size:15px"><span class="zh">对比度实测（WCAG 2.x；深色半透明令牌按合成 #0b1220 计；扫码按最不利纯白取景背景计）</span><span class="en">Measured contrast (WCAG 2.x; dark translucent tokens composited over #0b1220; scan against worst-case white preview)</span></h3>
+    <table class="ct">
+      <thead><tr><th><span class="zh">主题</span><span class="en">Theme</span></th><th><span class="zh">前景</span><span class="en">Foreground</span></th><th><span class="zh">背景</span><span class="en">Background</span></th><th><span class="zh">实测</span><span class="en">Ratio</span></th><th><span class="zh">用途</span><span class="en">Use</span></th></tr></thead>
+      <tbody>
+        <tr><td>Light</td><td>--text #0B1220</td><td>--surface #FFFFFF</td><td class="num">18.72:1</td><td><span class="zh">选项标题、空态标题、我的信息名称/地址</span><span class="en">Option titles, empty title, name/address</span></td></tr>
+        <tr><td>Light</td><td>--text #0B1220</td><td>--surface-2 #E9F1EF</td><td class="num">16.31:1</td><td><span class="zh">拦截块标题、选中 tab 底</span><span class="en">Interception heading, selected tab</span></td></tr>
+        <tr><td>Light</td><td>--text-body #1F2A33</td><td>--surface-2 #E9F1EF</td><td class="num">12.73:1</td><td><span class="zh">本人地址拦截正文</span><span class="en">Own-address interception text</span></td></tr>
+        <tr><td>Light</td><td>--text-muted #52616B</td><td>#FFFFFF / #E9F1EF / #F7F9F8</td><td class="num">6.40 / 5.58 / 6.05</td><td><span class="zh">说明、副标题、helper</span><span class="en">Descriptions, subtitles, helper</span></td></tr>
+        <tr><td>Light</td><td>--text-muted #52616B</td><td>--input-bg #EDEEEF</td><td class="num">5.51:1</td><td><span class="zh">输入占位</span><span class="en">Input placeholder</span></td></tr>
+        <tr><td>Light</td><td>--accent-ink #0B6E66</td><td>#FFFFFF / #E9F1EF</td><td class="num">6.11 / 5.32</td><td><span class="zh">链接、查看我的信息、选中 tab、错误文案</span><span class="en">Links, View my info, selected tab, errors</span></td></tr>
+        <tr><td>Light</td><td>--on-accent #0B1220</td><td>--accent #5EEAD4</td><td class="num">12.66:1</td><td><span class="zh">主按钮</span><span class="en">Primary buttons</span></td></tr>
+        <tr><td>Dark</td><td>--text #e9f4f2</td><td>--surface #171e2c / --surface-2 #202734</td><td class="num">14.85 / 13.34</td><td><span class="zh">标题、选项、名称、地址</span><span class="en">Titles, options, names, address</span></td></tr>
+        <tr><td>Dark</td><td>--text-muted .58 (#8c959a)</td><td>#171e2c / #202734</td><td class="num">5.47 / 4.91</td><td><span class="zh">说明、副标题、helper</span><span class="en">Descriptions, subtitles, helper</span></td></tr>
+        <tr><td>Dark</td><td>--accent-ink #5eead4</td><td>#171e2c / #202734</td><td class="num">11.28 / 10.13</td><td><span class="zh">图标、链接、选中 tab</span><span class="en">Icons, links, selected tab</span></td></tr>
+        <tr><td>Dark</td><td>--on-accent #0b1220</td><td>--accent #5eead4</td><td class="num">12.66:1</td><td><span class="zh">主按钮</span><span class="en">Primary buttons</span></td></tr>
+        <tr><td>Scan</td><td>--scan-fg #e9f4f2</td><td>card over white #32343a / notice #282b31</td><td class="num">11.07 / 12.63</td><td><span class="zh">卡片标题、提示条、手动输入</span><span class="en">Card title, notice, manual entry</span></td></tr>
+        <tr><td>Scan</td><td>--scan-fg-muted .72</td><td>card over white #32343a</td><td class="num">6.57:1</td><td><span class="zh">卡片正文、取景提示</span><span class="en">Card body, hint</span></td></tr>
+        <tr><td>Scan</td><td>--scan-accent #5eead4</td><td>card over white #32343a</td><td class="num">8.41:1</td><td><span class="zh">角标、主按钮底</span><span class="en">Corners, primary fill</span></td></tr>
+      </tbody>
+    </table>
+    <p class="frame-note"><span class="zh">所有承载文字的配对均 ≥ 4.5:1（最低 4.91:1）。非文字：浅色选项行描边 <code>--border-control</code> #7A8791 on #FFFFFF 3.68:1；焦点环浅色 6.11:1 / 深色 12.66:1。</span><span class="en">Every text pair is ≥ 4.5:1 (lowest 4.91:1). Non-text: light option-row border 3.68:1; focus ring 6.11:1 light / 12.66:1 dark.</span></p>
+  </section>
+
+  <footer class="page-foot">
+    <p><span class="zh">原型说明：单文件自包含；所有地址为占位伪地址（<code>KL1MYINFO…</code> / <code>KL1PEER…</code>），二维码为占位图形、不编码任何地址，不含真实用户数据。扫码层背景为示意，真实相机预览由壳侧原生层承载。文案与现有 <code>i18n.ts</code> 一致（新增/修改见 copy 文档）。本轮只写 <code>docs/design/</code>，未改代码、未 commit/push。</span><span class="en">Prototype note: single self-contained file; every address is a placeholder pseudo-address (<code>KL1MYINFO…</code> / <code>KL1PEER…</code>), the QR is an illustrative shape that encodes nothing, and no real user data appears. The scan backdrop is illustrative; the real camera preview is a native layer. Copy matches the current <code>i18n.ts</code> (additions/changes in the copy doc). This round only writes <code>docs/design/</code>; no code changes, no commit/push.</span></p>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var OWN = ("kl1" + "myinfoexample".repeat(6)).slice(0, 64);
+  var PEER = ("kl1" + "peerexample".repeat(6)).slice(0, 64);
+  var ROW2 = ("kl1" + "examplepeer".repeat(6)).slice(0, 64);
+  var ROW3 = ("kl1" + "chatrowdemo".repeat(6)).slice(0, 64);
+  var LANG = "zh";
+
+  function L(zh, en) { return LANG === "zh" ? zh : en; }
+  function T(zh, en) { return '<span class="zh">' + zh + '</span><span class="en">' + en + '</span>'; }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function displayAddress(a) { return a.toUpperCase(); }
+  function shortAddress(a) {
+    var d = displayAddress(a);
+    return d.length > 22 ? d.slice(0, 12) + "…" + d.slice(-5) : d;
+  }
+  function norm(a) { return String(a || "").trim().toLowerCase(); }
+
+  var S = {
+    chatsTitle: function () { return T("聊天", "Chats"); },
+    newChat: function () { return T("新建聊天", "New chat"); },
+    close: function () { return T("关闭", "Close"); },
+    myInfo: function () { return T("我的信息", "My info"); },
+    myInfoDesc: function () { return T("出示二维码或复制地址，让别人添加你", "Show your QR code or copy your address so others can add you"); },
+    addSomeone: function () { return T("添加对方", "Add someone"); },
+    addSomeoneDesc: function () { return T("输入地址或扫描对方的二维码", "Enter an address or scan their QR code"); },
+    emptyTitle: function () { return T("还没有会话", "No conversations yet"); },
+    emptyBody: function () { return T("新聊天以消息请求开始。添加对方开始聊天，或分享你的地址让别人添加你。", "New chats start as a message request. Add someone to start one, or share your address so others can add you."); },
+    settings: function () { return T("设置", "Settings"); },
+    pending: function () { return T("待接受", "Pending"); },
+    time1: function () { return T("11:20", "11:20"); },
+    time2: function () { return T("昨天", "Yesterday"); },
+    time3: function () { return T("周一", "Mon"); },
+    name1: function () { return T("小满", "Mia"); },
+    name2: function () { return T("周予", "Evan"); },
+    name3: function () { return T("陈默", "Nora"); },
+    nickname: function () { return T("小满", "Mia"); },
+    myInfoTitle: function () { return T("我的信息", "My info"); },
+    addressLabel: function () { return T("我的 Keel 地址", "My Keel address"); },
+    lede: function () { return T("让别人扫描二维码或复制你的地址，向你发送消息请求。", "Others can scan this QR code or copy your address to send you a message request."); },
+    copyAddress: function () { return T("复制地址", "Copy address"); },
+    saveQr: function () { return T("保存二维码", "Save QR"); },
+    copied: function () { return T("已复制", "Copied"); },
+    copyFailed: function () { return T("复制失败，请手动选择文本。", "Couldn't copy. Select the text manually."); },
+    saved: function () { return T("已保存到相册", "Saved to Photos"); },
+    saveFailed: function () { return T("二维码保存失败", "Couldn’t save the QR code."); },
+    loadingProfile: function () { return T("正在加载资料…", "Loading profile…"); },
+    addTitle: function () { return T("添加对方", "Add someone"); },
+    sendTitle: function () { return T("发送请求", "Send request"); },
+    next: function () { return T("下一步", "Next"); },
+    checking: function () { return T("正在校验地址…", "Checking address…"); },
+    hint: function () { return T("应用不会猜测或自动更正地址。", "The app never guesses or auto-corrects an address."); },
+    invalidAddress: function () { return T("这不像一个有效的 Keel 地址。", "That doesn’t look like a Keel address."); },
+    notFound: function () { return T("此地址没有 Keel 账号。", "No Keel account at this address."); },
+    networkError: function () { return T("网络错误，请重试。", "Network error. Try again."); },
+    checkFailed: function () { return T("无法校验此地址，请重试。", "Couldn’t check this address. Try again."); },
+    ownAddress: function () { return T("这是你的 Keel 地址，请分享给朋友，让他们添加你。", "This is your own Keel address. Share it so others can add you."); },
+    viewMyInfo: function () { return T("查看我的信息", "View my info"); },
+    scan: function () { return T("扫描二维码", "Scan QR"); },
+    scanSub: function () { return T("扫描对方的二维码名片", "Scan their QR code card"); },
+    toLabel: function () { return T("发送给", "To"); },
+    change: function () { return T("修改", "Change"); },
+    messageLabel: function () { return T("第一条消息", "First message"); },
+    required: function () { return T("必填", "Required"); },
+    requestNote: function () { return T("第一条消息将作为消息请求发送（仅文字）。对方接受后，你才能继续发送或添加图片和语音。", "Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice."); },
+    sendRequest: function () { return T("发送请求", "Send request"); },
+    sending: function () { return T("正在发送…", "Sending…"); },
+    sendHint: function () { return T("请先填写第一条消息，才能发送请求。", "Write a first message to enable Send request."); },
+    failed: function () { return T("发送失败，请重试。", "Couldn’t send. Try again."); },
+    blocked: function () { return T("你已经被拉黑，无法发送建立会话的请求。", "You’ve been blocked. You can’t send a request to start a conversation."); },
+    blockedOwn: function () { return T("消息无法送达：你已拉黑对方，无法发送建立会话的请求。解除拉黑后可重新发送。", "Not delivered. You blocked this person, so you can’t send a request. Unblock them to send again."); },
+    nearLimit: function () { return T("已接近 3.7 KiB 文字上限。", "Approaching the 3.7 KiB text limit."); },
+    overLimit: function () { return T("文字超出 3.7 KiB 上限，请缩短后再发送。", "Message is over the 3.7 KiB limit. Shorten it to send."); },
+    scanTitle: function () { return T("扫描二维码", "Scan QR code"); },
+    scanHint: function () { return T("对准对方的地址二维码", "Point at the address QR code"); },
+    scanManual: function () { return T("手动输入地址", "Enter the address manually"); },
+    scanDeniedTitle: function () { return T("相机权限已关闭", "Camera access is off"); },
+    scanDeniedBody: function () { return T("Keel 需要相机来扫描二维码；画面只在本地识别，不保存、不上传。", "Keel needs the camera to scan QR codes. The picture is read on this device and never saved or uploaded."); },
+    scanRestrictedTitle: function () { return T("相机被系统限制", "Camera access is restricted"); },
+    scanRestrictedBody: function () { return T("如为设备限制，需在「设备管理」或家长控制中调整。", "If this is a device restriction, adjust it in device management or parental controls."); },
+    scanUnavailableTitle: function () { return T("相机不可用", "Camera unavailable"); },
+    scanUnavailableBody: function () { return T("这台设备没有可用的相机，可以手动输入地址。", "This device has no usable camera. Enter the address instead."); },
+    scanFailedTitle: function () { return T("相机启动失败", "Couldn’t start the camera"); },
+    scanFailedBody: function () { return T("相机可能正被其他应用占用，请重试。", "The camera may be in use by another app. Try again."); },
+    scanErrorTitle: function () { return T("无法读取相机权限", "Couldn’t check camera access"); },
+    scanErrorBody: function () { return T("请重试，或手动输入地址。", "Try again, or enter the address instead."); },
+    openSettings: function () { return T("打开设置", "Open Settings"); },
+    scanRetry: function () { return T("重试", "Try again"); },
+    scanOwn: function () { return T("这是你自己的地址", "That’s your own address"); },
+    scanMultiple: function () { return T("画面里有多个二维码，请只对准一个", "More than one code in view. Scan them one at a time."); },
+    scanNotKeel: function () { return T("这不是 Keel 地址", "That’s not a Keel address"); },
+    scanBadChecksum: function () { return T("地址校验失败，请重新扫描", "That address didn’t verify. Scan it again."); },
+    pendingNotice: function () { return T("请求已发送，等待对方接受。对方接受后，你才能继续发送或添加图片和语音。", "Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice."); },
+    pendingPlaceholder: function () { return T("等待对方接受…", "Waiting for acceptance…"); },
+    bubbleText: function () { return T("你好，想和你认识一下。", "Hi, would love to connect."); }
+  };
+
+  var ICON = {
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2.2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>',
+    plus: '<svg viewBox="-115 -61 792 792" aria-hidden="true"><path d="M280.6,716.9c-55.1,0-108.4-11.1-158.7-33.1-5.4-2.3-11.3-3-17-1.8l-130.4,27.5c-16.5,3.5-33.6-2.3-44.7-14.9-11.1-12.7-14.4-30.4-8.7-46.3l30.9-86.6c2.9-8.2,1.8-17.3-2.9-24.7-39-60.7-59.5-129.9-59.5-201.8C-110.4,124.8,65-46.4,280.6-46.4s391,171.2,391,381.7-175.4,381.7-391,381.7h0ZM111.6,623.5c6.1-1.3,12.5-.5,18.1,2.3h0c46.9,23.3,98.6,35.3,151,35.3,184.8,0,335.1-146.2,335.1-325.8S465.4,9.4,280.6,9.4-54.5,155.6-54.5,335.2s22.4,135.6,64.8,191.9h0c5.6,7.5,7.2,17.3,4,26.2l-30.2,84.6c-2.1,5.9,3.1,11.8,9.2,10.5l118.3-24.9Z"/><path d="M316.3,370.9v154.5c0,19.7-16,35.6-35.6,35.6s-35.6-16-35.6-35.6v-154.5H90.5c-19.7,0-35.6-16-35.6-35.6s16-35.6,35.6-35.6h154.5v-154.5c0-19.7,16-35.6,35.6-35.6s35.6,16,35.6,35.6v154.5h154.5c19.7,0,35.6,16,35.6,35.6s-16,35.6-35.6,35.6"/></svg>',
+    qr: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h3v3h-3zM20 14v2.5M14 20.5h3M20 20.5h.5"/></svg>',
+    personPlus: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="3.2"/><path d="M4 20c0-3.3 2.7-6 6-6 1.3 0 2.5.4 3.5 1.1"/><path d="M19 8v6M16 11h6"/></svg>',
+    scan: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M4 12h16"/></svg>',
+    torch: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v3l-1.5 2v2h-3V8L9 6V3z"/><rect x="9.5" y="12" width="5" height="9" rx="1"/></svg>',
+    person: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.6"/><path d="M5 20c0-3.6 3.1-6.5 7-6.5s7 2.9 7 6.5"/></svg>',
+    chat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7A2.5 2.5 0 0 1 17.5 16H11l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5z"/></svg>',
+    gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg>'
+  };
+
+  function qrPlaceholder() {
+    var n = 29, m = [], x, y, i, j;
+    for (y = 0; y < n; y++) { m.push([]); for (x = 0; x < n; x++) m[y].push(false); }
+    function finder(ox, oy) {
+      for (j = 0; j < 7; j++) for (i = 0; i < 7; i++) {
+        var edge = i === 0 || i === 6 || j === 0 || j === 6;
+        var core = i >= 2 && i <= 4 && j >= 2 && j <= 4;
+        m[oy + j][ox + i] = edge || core;
+      }
+    }
+    finder(0, 0); finder(n - 7, 0); finder(0, n - 7);
+    for (i = 8; i < n - 8; i++) { m[6][i] = i % 2 === 0; m[i][6] = i % 2 === 0; }
+    var seed = 20270102;
+    function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) {
+      var inFinder = (x < 8 && y < 8) || (x >= n - 8 && y < 8) || (x < 8 && y >= n - 8);
+      if (inFinder || x === 6 || y === 6) continue;
+      m[y][x] = rnd() > 0.52;
+    }
+    var d = "";
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) if (m[y][x]) d += "M" + x + " " + y + "h1v1h-1z";
+    return '<svg viewBox="-4 -4 37 37" aria-hidden="true" focusable="false"><path d="' + d + '" fill="currentColor" shape-rendering="crispEdges"/></svg>';
+  }
+
+  function rootHead(menuOpen) {
+    return '<div class="chats-head">' +
+      '<h1>' + S.chatsTitle() + '</h1>' +
+      '<button class="icon-btn chats-lock" type="button" aria-label="' + L("立即锁定", "Lock now") + '" data-act="noop">' + ICON.lock + '</button>' +
+      '<button class="header-cta" type="button" aria-label="' + L("新建聊天", "New chat") + '" aria-haspopup="dialog" aria-controls="chats-new-menu" aria-expanded="' + (menuOpen ? "true" : "false") + '" data-act="menu-toggle">' + ICON.plus + '</button>' +
+      '</div>';
+  }
+
+  function backHead(title, interactive) {
+    return '<div class="chats-head">' +
+      '<button class="icon-btn" type="button" aria-label="' + L("返回", "Back") + '" data-act="' + (interactive ? "back" : "noop") + '">' + ICON.back + '</button>' +
+      '<h1>' + title + '</h1>' +
+      '</div>';
+  }
+
+  function emptyHTML() {
+    return '<div class="chats-empty">' +
+      '<strong>' + S.emptyTitle() + '</strong>' +
+      '<p class="hint">' + S.emptyBody() + '</p>' +
+      '<div class="empty-actions">' +
+      '<button class="primary empty-cta" type="button" data-act="nav" data-target="add">' + S.addSomeone() + '</button>' +
+      '<button class="secondary empty-cta" type="button" data-act="nav" data-target="myinfo">' + S.myInfo() + '</button>' +
+      '</div></div>';
+  }
+
+  function rowHTML(name, sub, time, pending) {
+    return '<button class="chat-row" type="button" data-act="noop">' +
+      '<span class="chat-avatar" aria-hidden="true">' + ICON.person + '</span>' +
+      '<span class="chat-row-text"><span class="chat-row-top"><strong>' + name + '</strong><span class="chat-row-time">' + time + '</span></span>' +
+      '<span class="chat-row-sub">' + (pending ? '<span class="chat-badge">' + S.pending() + '</span>' : '') + '<span class="mono">' + shortAddress(sub) + '</span></span></span>' +
+      '</button>';
+  }
+
+  function listHTML() {
+    return '<div class="chat-list">' +
+      rowHTML(S.name1(), PEER, S.time1(), false) +
+      rowHTML(S.name2(), ROW2, S.time2(), false) +
+      rowHTML(S.name3(), ROW3, S.time3(), true) +
+      '</div>';
+  }
+
+  function tabbarHTML(active) {
+    return '<div class="tabbar"><div class="tablist" role="tablist">' +
+      '<button class="tab" type="button" role="tab" aria-selected="' + (active === "chats" ? "true" : "false") + '"><span class="tab-icon" aria-hidden="true">' + ICON.chat + '</span><span class="tab-label">' + S.chatsTitle() + '</span></button>' +
+      '<button class="tab" type="button" role="tab" aria-selected="' + (active === "settings" ? "true" : "false") + '"><span class="tab-icon" aria-hidden="true">' + ICON.gear + '</span><span class="tab-label">' + S.settings() + '</span></button>' +
+      '</div></div>';
+  }
+
+  function optionHTML(target, icon, title, sub, tabindex) {
+    return '<button class="dock-option new-chat-menu-option" type="button" role="menuitem" tabindex="' + tabindex + '" data-act="nav" data-target="' + target + '">' +
+      '<span class="dock-icon" aria-hidden="true">' + icon + '</span>' +
+      '<span class="grow"><strong>' + title + '</strong><span class="sub">' + sub + '</span></span>' +
+      '<span class="chev" aria-hidden="true">›</span></button>';
+  }
+
+  function sheetHTML() {
+    return '<div class="sheet-wrap" role="dialog" aria-modal="true" aria-labelledby="chats-new-menu-title" id="chats-new-menu" data-act="scrim">' +
+      '<div class="sheet sheet-dock new-chat-menu">' +
+      '<div class="sheet-handle" aria-hidden="true"></div>' +
+      '<div class="sheet-head"><h2 id="chats-new-menu-title">' + S.newChat() + '</h2>' +
+      '<button class="ghost" type="button" data-native-close aria-label="' + L("关闭", "Close") + '" data-act="menu-close">' + S.close() + '</button></div>' +
+      '<div class="dock-group new-chat-menu-list" role="menu" aria-labelledby="chats-new-menu-title">' +
+      optionHTML("myinfo", ICON.qr, S.myInfo(), S.myInfoDesc(), 0) +
+      optionHTML("add", ICON.personPlus, S.addSomeone(), S.addSomeoneDesc(), -1) +
+      '</div></div></div>';
+  }
+
+  function chatsPage(frame) {
+    var empty = frame.dataset.empty === "1";
+    var menuOpen = frame.dataset.menu === "open";
+    var html = '<div class="page">' + rootHead(menuOpen) +
+      '<div class="content chats">' + (empty ? emptyHTML() : listHTML()) + '</div>' +
+      tabbarHTML("chats") + '</div>';
+    if (menuOpen) html += sheetHTML();
+    return html;
+  }
+
+  function myInfoPage(frame) {
+    var loading = frame.dataset.loading === "1";
+    var noprofile = frame.dataset.noprofile === "1";
+    var status = frame.dataset.status || "";
+    var body;
+    if (loading) {
+      body = '<p class="hint my-info-loading" role="status">' + S.loadingProfile() + '</p>';
+    } else {
+      body = '<div class="my-info-card">' +
+        '<span class="my-info-avatar" aria-hidden="true">' + ICON.person + '</span>' +
+        '<p class="my-info-name">' + (noprofile ? shortAddress(OWN) : S.nickname()) + '</p>' +
+        '<p class="my-info-label">' + S.addressLabel() + '</p>' +
+        '<p class="my-info-address mono">' + displayAddress(OWN) + '</p>' +
+        '<div class="my-info-qr">' + qrPlaceholder() + '</div>' +
+        '<p class="my-info-lede">' + S.lede() + '</p>' +
+        '</div>';
+    }
+    var statusText = status === "copied" ? S.copied() : status === "saved" ? S.saved() : status === "copyFailed" ? S.copyFailed() : status === "saveFailed" ? S.saveFailed() : "";
+    var disabled = loading ? " disabled" : "";
+    return '<div class="page my-info-page">' + backHead(S.myInfoTitle(), frame.dataset.live === "1") +
+      '<div class="content my-info">' + body +
+      '<div class="my-info-actions">' +
+      '<button class="primary" type="button" data-act="copy"' + disabled + '>' + S.copyAddress() + '</button>' +
+      '<button class="secondary" type="button" data-act="save"' + disabled + '>' + S.saveQr() + '</button>' +
+      '</div>' +
+      '<p class="my-info-status" role="status" aria-live="polite">' + statusText + '</p>' +
+      '</div></div>';
+  }
+
+  function errText(err) {
+    if (err === "invalid") return S.invalidAddress();
+    if (err === "network") return S.networkError();
+    if (err === "checkFailed") return S.checkFailed();
+    return S.notFound();
+  }
+  function errText2(err) {
+    if (err === "blocked") return S.blocked();
+    if (err === "blockedOwn") return S.blockedOwn();
+    return S.failed();
+  }
+
+  function hintSlotHTML() {
+    return '<p class="hint new-chat-address-hint" id="keel-new-address-hint">' + S.hint() + '</p>';
+  }
+  function selfSlotHTML() {
+    return '<div class="new-chat-self" role="alert" id="keel-new-address-self"><p class="new-chat-self-text">' + S.ownAddress() + '</p><button class="new-chat-self-action" type="button" data-act="nav" data-target="myinfo">' + S.viewMyInfo() + ' <span aria-hidden="true">›</span></button></div>';
+  }
+
+  function addStep1(frame) {
+    var addr = frame.dataset.address || "";
+    var busy = frame.dataset.busy || "";
+    var self = frame.dataset.self === "1";
+    var err = frame.dataset.error || "";
+    var noscan = frame.dataset.noscan === "1";
+    var has = addr.trim().length > 0;
+    var descId = self ? "keel-new-address-self" : err ? "keel-new-address-error" : "keel-new-address-hint";
+    var slot = self ? selfSlotHTML() : err ? '<p class="hint bad" role="alert" id="keel-new-address-error">' + errText(err) + '</p>' : hintSlotHTML();
+    var scan = "";
+    if (!noscan) {
+      scan = '<button class="new-chat-scan" type="button" data-act="scan"' + (busy ? " disabled" : "") + '>' +
+        '<span class="new-chat-scan-icon" aria-hidden="true">' + ICON.scan + '</span>' +
+        '<span class="new-chat-scan-text"><span class="new-chat-scan-title">' + S.scan() + '</span><span class="new-chat-scan-sub">' + S.scanSub() + '</span></span>' +
+        '<span class="new-chat-scan-chevron" aria-hidden="true">›</span></button>';
+    }
+    return '<div class="new-chat-group">' +
+      '<div class="new-chat-address-field">' +
+      '<textarea id="keel-new-address" rows="1" placeholder="' + L("「粘贴识别」或手动输入 Keel 地址", "“Paste to recognize” or enter address") + '" aria-label="' + L("对方的 Keel 地址", "Their Keel address") + '" aria-describedby="' + descId + '" spellcheck="false" autocapitalize="none" autocomplete="off" aria-required="true"' + ((err && !self) ? ' aria-invalid="true"' : '') + (busy ? " disabled" : "") + ' data-input="address">' + esc(addr) + '</textarea>' +
+      '<button class="primary new-chat-next" type="button" data-act="next"' + ((!has || busy) ? " disabled" : "") + '>' + (busy === "checking" ? S.checking() : S.next()) + '</button>' +
+      '</div>' + slot + '</div>' + scan;
+  }
+
+  function addStep2(frame) {
+    var text = frame.dataset.text || "";
+    var busy = frame.dataset.busy || "";
+    var err = frame.dataset.error || "";
+    var limit = frame.dataset.limit || "";
+    var over = limit === "over";
+    var has = text.trim().length > 0;
+    var limitHTML = limit === "over"
+      ? '<p class="composer-limit over" role="status" aria-live="polite" id="keel-first-message-limit">' + S.overLimit() + '</p>'
+      : limit === "near" ? '<p class="composer-limit" role="status" aria-live="polite" id="keel-first-message-limit">' + S.nearLimit() + '</p>' : "";
+    var errHTML = err ? '<p class="hint bad" role="alert" id="keel-first-message-error">' + errText2(err) + '</p>' : "";
+    var sendDisabled = !has || !!busy || over;
+    var hintHidden = has || over;
+    var msgDesc = "keel-first-message-note" + (limit ? " keel-first-message-limit" : "") + (err ? " keel-first-message-error" : "");
+    return '<div class="new-chat-recipient">' +
+      '<div class="new-chat-recipient-text"><span class="k">' + S.toLabel() + '</span><span class="addr mono">' + shortAddress(PEER) + '</span></div>' +
+      '<button class="new-chat-edit" type="button" aria-label="' + L("修改地址", "Change address") + '" data-act="change">' + S.change() + '</button>' +
+      '</div>' +
+      '<div class="new-chat-group">' +
+      '<div class="field"><div class="new-chat-label"><label for="keel-first-message">' + S.messageLabel() + '</label><span class="new-chat-req">' + S.required() + '</span></div>' +
+      '<input id="keel-first-message" type="text" value="' + esc(text) + '" placeholder="' + L("打个招呼…", "Say hello…") + '" autocomplete="off" aria-required="true" aria-describedby="' + msgDesc + '"' + ((err || over) ? ' aria-invalid="true"' : '') + ' data-input="text"></div>' +
+      '<p class="hint new-chat-note" id="keel-first-message-note">' + S.requestNote() + '</p>' + limitHTML +
+      '</div>' +
+      '<div class="new-chat-cta-group">' + errHTML +
+      '<button class="primary new-chat-send" type="button" aria-describedby="keel-new-send-hint" data-act="send"' + (sendDisabled ? " disabled" : "") + '>' + (busy === "sending" ? S.sending() : S.sendRequest()) + '</button>' +
+      '<p class="new-chat-cta-hint" id="keel-new-send-hint"' + (hintHidden ? " hidden" : "") + '>' + S.sendHint() + '</p>' +
+      '</div>';
+  }
+
+  function addPage(frame) {
+    var step = frame.dataset.step || "1";
+    return '<div class="page">' + backHead(step === "2" ? S.sendTitle() : S.addTitle(), frame.dataset.live === "1") +
+      '<div class="content new-chat">' + (step === "2" ? addStep2(frame) : addStep1(frame)) + '</div></div>';
+  }
+
+  function scanCardTitle(phase) {
+    if (phase === "denied") return S.scanDeniedTitle();
+    if (phase === "restricted") return S.scanRestrictedTitle();
+    if (phase === "unavailable") return S.scanUnavailableTitle();
+    if (phase === "failed") return S.scanFailedTitle();
+    return S.scanErrorTitle();
+  }
+  function scanCardBody(phase) {
+    if (phase === "denied") return S.scanDeniedBody();
+    if (phase === "restricted") return S.scanRestrictedBody();
+    if (phase === "unavailable") return S.scanUnavailableBody();
+    if (phase === "failed") return S.scanFailedBody();
+    return S.scanErrorBody();
+  }
+
+  function scanPage(frame) {
+    var phase = frame.dataset.phase || "preview";
+    var notice = frame.dataset.notice || "";
+    var torch = frame.dataset.torch === "1";
+    var live = phase === "preview" || phase === "starting";
+    var html = '<div class="scan-screen" role="dialog" aria-modal="true" aria-label="' + L("扫描二维码", "Scan QR code") + '">' +
+      '<header class="scan-top"><button class="icon-btn scan-close" type="button" aria-label="' + L("关闭", "Close") + '" data-act="noop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><h1>' + S.scanTitle() + '</h1></header>';
+    if (notice && live) {
+      var nrole = (notice === "notKeel" || notice === "badChecksum") ? "alert" : "status";
+      var ntext = notice === "own" ? S.scanOwn() : notice === "multiple" ? S.scanMultiple() : notice === "notKeel" ? S.scanNotKeel() : S.scanBadChecksum();
+      html += '<p class="scan-notice ' + nrole + '" role="' + nrole + '">' + ntext + '</p>';
+    }
+    if (live) {
+      html += '<div class="scan-stage">' +
+        '<div class="scan-frame" aria-hidden="true"><span class="scan-corner scan-corner-tl"></span><span class="scan-corner scan-corner-tr"></span><span class="scan-corner scan-corner-bl"></span><span class="scan-corner scan-corner-br"></span></div>' +
+        '<p class="scan-hint">' + S.scanHint() + '</p>' +
+        (torch ? '<button class="scan-torch" type="button" aria-label="' + L("打开手电筒", "Turn on the flashlight") + '" aria-pressed="false" data-act="noop">' + ICON.torch + '</button>' : '') +
+        '</div>' +
+        '<button class="scan-manual" type="button" data-act="noop">' + S.scanManual() + '</button>';
+    } else {
+      html += '<div class="scan-card-wrap"><div class="scan-card" role="alert"><strong>' + scanCardTitle(phase) + '</strong><p>' + scanCardBody(phase) + '</p><div class="dialog-actions">' +
+        ((phase === "denied" || phase === "restricted") ? '<button class="primary" type="button" data-act="noop">' + S.openSettings() + '</button>' : '') +
+        ((phase === "failed" || phase === "error") ? '<button class="primary" type="button" data-act="noop">' + S.scanRetry() + '</button>' : '') +
+        '<button class="ghost" type="button" data-act="noop">' + S.scanManual() + '</button>' +
+        '</div></div></div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function pendingPage() {
+    return '<div class="page">' +
+      '<div class="chat-head">' +
+      '<button class="icon-btn" type="button" aria-label="' + L("返回", "Back") + '" data-act="noop">' + ICON.back + '</button>' +
+      '<span class="chat-head-avatar" aria-hidden="true">' + ICON.person + '</span>' +
+      '<div class="chat-head-text"><span class="chat-head-name">' + S.nickname() + '</span><span class="chat-head-sub mono">' + shortAddress(PEER) + '</span></div>' +
+      '</div>' +
+      '<div class="content chat-demo">' +
+      '<p class="pending-notice" role="status">' + S.pendingNotice() + '</p>' +
+      '<div class="bubble-row out"><div class="bubble out">' + S.bubbleText() + '</div></div>' +
+      '</div>' +
+      '<div class="composer-disabled">' + S.pendingPlaceholder() + '</div>' +
+      '</div>';
+  }
+
+  function desktopPage(frame) {
+    var menuOpen = frame.dataset.menu === "open";
+    var main = '<div class="page">' + rootHead(menuOpen) + '<div class="content chats">' + listHTML() + '</div></div>';
+    return '<div class="dt-sidebar">' +
+      '<div class="dt-brand">Keel</div>' +
+      '<button class="tabbar-new" type="button" aria-haspopup="dialog" aria-expanded="' + (menuOpen ? "true" : "false") + '" data-act="menu-toggle">' + ICON.plus + '<span>' + S.newChat() + '</span></button>' +
+      '<div class="tablist dt-tabs" role="tablist">' +
+      '<button class="tab" type="button" role="tab" aria-selected="true"><span class="tab-icon" aria-hidden="true">' + ICON.chat + '</span><span class="tab-label">' + S.chatsTitle() + '</span></button>' +
+      '<button class="tab" type="button" role="tab" aria-selected="false"><span class="tab-icon" aria-hidden="true">' + ICON.gear + '</span><span class="tab-label">' + S.settings() + '</span></button>' +
+      '</div>' +
+      '<div class="tabbar-address mono">' + shortAddress(OWN) + '</div>' +
+      '</div>' +
+      '<div class="dt-main">' + main + '</div>' +
+      (menuOpen ? sheetHTML() : '');
+  }
+
+  function render(frame) {
+    var scr = frame.querySelector(".screen");
+    if (!scr) return;
+    var kind = frame.dataset.screen || "chats";
+    var html;
+    if (kind === "desktop") html = desktopPage(frame);
+    else if (kind === "myinfo") html = myInfoPage(frame);
+    else if (kind === "add") html = addPage(frame);
+    else if (kind === "scan") html = scanPage(frame);
+    else if (kind === "pending") html = pendingPage();
+    else html = chatsPage(frame);
+    scr.innerHTML = html;
+    var idx = frame.dataset.idx || "x";
+    var owned = scr.querySelectorAll("[id]");
+    for (var k = 0; k < owned.length; k++) {
+      owned[k].id = owned[k].id + "-" + idx;
+    }
+    var refAttrs = ["aria-controls", "aria-labelledby", "aria-describedby", "for"];
+    for (var a = 0; a < refAttrs.length; a++) {
+      var nodes = scr.querySelectorAll("[" + refAttrs[a] + "]");
+      for (var n = 0; n < nodes.length; n++) {
+        var tokens = nodes[n].getAttribute(refAttrs[a]).split(/\s+/);
+        var suffixed = [];
+        for (var q = 0; q < tokens.length; q++) if (tokens[q]) suffixed.push(tokens[q] + "-" + idx);
+        nodes[n].setAttribute(refAttrs[a], suffixed.join(" "));
+      }
+    }
+    var areas = scr.querySelectorAll("textarea");
+    for (var i = 0; i < areas.length; i++) {
+      areas[i].style.height = "auto";
+      areas[i].style.height = areas[i].scrollHeight + "px";
+    }
+  }
+
+  function renderAll() {
+    var frames = document.querySelectorAll(".frame");
+    for (var i = 0; i < frames.length; i++) render(frames[i]);
+  }
+
+  function focusIn(frame, selector) {
+    var el = frame.querySelector(selector);
+    if (el && typeof el.focus === "function") el.focus();
+  }
+
+  function toggleMenu(frame, open) {
+    if (open) frame.dataset.menu = "open"; else frame.dataset.menu = "closed";
+    render(frame);
+    if (open) focusIn(frame, '.new-chat-menu-option[data-target="myinfo"]');
+    else focusIn(frame, '[data-act="menu-toggle"]');
+  }
+
+  function setSlot(frame, html) {
+    var group = frame.querySelector(".new-chat-group");
+    if (!group) return;
+    var old = group.querySelector(".new-chat-address-hint, .hint.bad, .new-chat-self");
+    if (!old) return;
+    var idx = frame.dataset.idx || "x";
+    var holder = document.createElement("div");
+    holder.innerHTML = html;
+    var fresh = holder.firstElementChild;
+    if (!fresh) return;
+    if (fresh.id) fresh.id = fresh.id + "-" + idx;
+    old.parentNode.replaceChild(fresh, old);
+  }
+
+  function clearStatusLater(frame, status) {
+    window.setTimeout(function () {
+      if (frame.dataset.status === status) {
+        delete frame.dataset.status;
+        render(frame);
+      }
+    }, 2400);
+  }
+
+  document.addEventListener("click", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+
+    if (target.closest("#langZh")) { setLang("zh"); return; }
+    if (target.closest("#langEn")) { setLang("en"); return; }
+    if (target.closest("#themeDark")) { setTheme("dark"); return; }
+    if (target.closest("#themeLight")) { setTheme("light"); return; }
+    if (target.closest("#fs100")) { setFs("1"); return; }
+    if (target.closest("#fs200")) { setFs("2"); return; }
+
+    var frame = target.closest(".frame");
+    if (!frame) return;
+    var actEl = target.closest("[data-act]");
+    if (!actEl) return;
+    var act = actEl.dataset.act;
+    var live = frame.dataset.live === "1";
+
+    if (act === "scrim") {
+      if (target.closest(".sheet")) return;
+      toggleMenu(frame, false);
+      return;
+    }
+    if (act === "menu-toggle") {
+      toggleMenu(frame, frame.dataset.menu !== "open");
+      return;
+    }
+    if (act === "menu-close") {
+      toggleMenu(frame, false);
+      return;
+    }
+    if (act === "nav") {
+      if (!live) return;
+      var dest = actEl.dataset.target;
+      delete frame.dataset.menu;
+      delete frame.dataset.status;
+      if (dest === "myinfo") {
+        if (frame.dataset.screen === "add") frame.dataset.origin = "add";
+        else delete frame.dataset.origin;
+        frame.dataset.screen = "myinfo";
+      } else {
+        delete frame.dataset.origin;
+        frame.dataset.screen = "add";
+        frame.dataset.step = "1";
+        frame.dataset.address = "";
+        frame.dataset.text = "";
+        frame.dataset.error = "";
+        frame.dataset.self = "";
+        frame.dataset.busy = "";
+        delete frame.dataset.limit;
+      }
+      render(frame);
+      return;
+    }
+    if (act === "back") {
+      if (!live) return;
+      if (frame.dataset.screen === "myinfo" && frame.dataset.origin === "add") {
+        delete frame.dataset.origin;
+        delete frame.dataset.status;
+        frame.dataset.screen = "add";
+        frame.dataset.step = "1";
+        render(frame);
+        return;
+      }
+      if (frame.dataset.screen === "add" && frame.dataset.step === "2") {
+        frame.dataset.step = "1";
+        frame.dataset.error = "";
+        delete frame.dataset.busy;
+        render(frame);
+        return;
+      }
+      delete frame.dataset.origin;
+      frame.dataset.screen = frame.dataset.empty === "1" ? "chats" : "chats";
+      frame.dataset.step = "1";
+      frame.dataset.address = "";
+      frame.dataset.text = "";
+      frame.dataset.error = "";
+      frame.dataset.self = "";
+      frame.dataset.busy = "";
+      delete frame.dataset.limit;
+      delete frame.dataset.status;
+      render(frame);
+      return;
+    }
+    if (act === "copy" || act === "save") {
+      if (!live || frame.dataset.loading === "1") return;
+      var st = act === "copy" ? "copied" : "saved";
+      frame.dataset.status = st;
+      render(frame);
+      clearStatusLater(frame, st);
+      return;
+    }
+    if (act === "next") {
+      if (!live) return;
+      var addr = frame.dataset.address || "";
+      if (!addr.trim() || frame.dataset.busy) return;
+      if (norm(addr) === norm(OWN)) {
+        frame.dataset.self = "1";
+        frame.dataset.error = "";
+        render(frame);
+        return;
+      }
+      frame.dataset.busy = "checking";
+      frame.dataset.self = "";
+      frame.dataset.error = "";
+      render(frame);
+      window.setTimeout(function () {
+        if (frame.dataset.busy !== "checking") return;
+        frame.dataset.busy = "";
+        frame.dataset.step = "2";
+        frame.dataset.error = "";
+        render(frame);
+        focusIn(frame, 'input[data-input="text"]');
+      }, 600);
+      return;
+    }
+    if (act === "change") {
+      if (!live) return;
+      frame.dataset.step = "1";
+      frame.dataset.error = "";
+      delete frame.dataset.limit;
+      render(frame);
+      return;
+    }
+    if (act === "send") {
+      if (!live) return;
+      var text = frame.dataset.text || "";
+      if (!text.trim() || frame.dataset.busy || frame.dataset.limit === "over") return;
+      frame.dataset.busy = "sending";
+      frame.dataset.error = "";
+      render(frame);
+      window.setTimeout(function () {
+        if (frame.dataset.busy !== "sending") return;
+        frame.dataset.busy = "";
+        frame.dataset.screen = "pending";
+        render(frame);
+      }, 600);
+      return;
+    }
+  });
+
+  document.addEventListener("input", function (event) {
+    var target = event.target;
+    if (!(target instanceof Element)) return;
+    var frame = target.closest(".frame");
+    if (!frame || frame.dataset.live !== "1") return;
+    var kind = target.dataset.input;
+    if (kind === "address") {
+      var v = target.value.replace(/[\r\n]+/g, "");
+      if (v !== target.value) target.value = v;
+      frame.dataset.address = v;
+      if (frame.dataset.self === "1" || frame.dataset.error) {
+        frame.dataset.self = "";
+        frame.dataset.error = "";
+        setSlot(frame, hintSlotHTML());
+        target.setAttribute("aria-describedby", "keel-new-address-hint-" + (frame.dataset.idx || "x"));
+        target.removeAttribute("aria-invalid");
+      }
+      var next = frame.querySelector(".new-chat-next");
+      if (next) next.disabled = !v.trim() || !!frame.dataset.busy;
+      target.style.height = "auto";
+      target.style.height = target.scrollHeight + "px";
+      return;
+    }
+    if (kind === "text") {
+      var t = target.value;
+      frame.dataset.text = t;
+      var over = frame.dataset.limit === "over";
+      var send = frame.querySelector(".new-chat-send");
+      if (send) send.disabled = !t.trim() || !!frame.dataset.busy || over;
+      var hint = frame.querySelector(".new-chat-cta-hint");
+      if (hint) hint.hidden = t.trim().length > 0 || over;
+      if (frame.dataset.error) {
+        frame.dataset.error = "";
+        var err = frame.querySelector(".new-chat-cta-group .hint.bad");
+        if (err) err.remove();
+        var tidx = frame.dataset.idx || "x";
+        target.setAttribute("aria-describedby", "keel-first-message-note-" + tidx + (over ? " keel-first-message-limit-" + tidx : ""));
+        if (!over) target.removeAttribute("aria-invalid");
+      }
+    }
+  });
+
+  document.addEventListener("keydown", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    var frame = target.closest(".frame");
+    if (!frame) return;
+    var sheet = frame.querySelector(".new-chat-menu");
+    if (!sheet) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      toggleMenu(frame, false);
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+      var options = Array.prototype.slice.call(sheet.querySelectorAll('[role="menuitem"]'));
+      var at = options.indexOf(document.activeElement);
+      if (at < 0) return;
+      event.preventDefault();
+      var next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 : (at + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
+      for (var oi = 0; oi < options.length; oi++) options[oi].tabIndex = oi === next ? 0 : -1;
+      options[next].focus();
+      return;
+    }
+    if (event.key === "Tab") {
+      var focusables = Array.prototype.slice.call(sheet.querySelectorAll("button")).filter(function (b) { return b.tabIndex !== -1; });
+      if (!focusables.length) return;
+      var idx = focusables.indexOf(document.activeElement);
+      var n = idx < 0 ? 0 : (idx + (event.shiftKey ? -1 : 1) + focusables.length) % focusables.length;
+      event.preventDefault();
+      focusables[n].focus();
+    }
+  });
+
+  function setLang(lang) {
+    LANG = lang;
+    document.documentElement.dataset.lang = lang;
+    document.documentElement.lang = lang === "en" ? "en" : "zh-Hans";
+    document.getElementById("langZh").setAttribute("aria-pressed", lang === "zh" ? "true" : "false");
+    document.getElementById("langEn").setAttribute("aria-pressed", lang === "en" ? "true" : "false");
+    renderAll();
+  }
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    document.getElementById("themeDark").setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
+    document.getElementById("themeLight").setAttribute("aria-pressed", theme === "light" ? "true" : "false");
+  }
+  function setFs(fs) {
+    document.documentElement.dataset.fs = fs;
+    document.getElementById("fs100").setAttribute("aria-pressed", fs === "1" ? "true" : "false");
+    document.getElementById("fs200").setAttribute("aria-pressed", fs === "2" ? "true" : "false");
+  }
+
+  renderAll();
+})();
+</script>
+</body>
+</html>
