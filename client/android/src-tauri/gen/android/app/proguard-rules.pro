@@ -31,6 +31,9 @@
 -keep class com.huaxia.keel.KeelCacheWorker { *; }
 -keep class com.huaxia.keel.KeelMedia { *; }
 -keep class com.huaxia.keel.KeelScanner { *; }
+# Rust calls KeelClipboardImage.writeImage by name through JNI; keep the class
+# and every static member so release R8 cannot strip or rename it.
+-keep class com.huaxia.keel.KeelClipboardImage { *; }
 # Rust calls KeelPush statics by name through JNI; the service is instantiated
 # by FCM from the manifest. Both must survive R8 in release builds.
 -keep class com.huaxia.keel.KeelPush { *; }

@@ -664,7 +664,12 @@ import xml.etree.ElementTree as ET
 # FileProvider 允许暴露的目录白名单。新增分享/拍照目录时必须同时改这里。
 # 相机只能写 FileProvider 映射目录：占位文件放 filesDir/camera-staging，
 # 拍完立即移入 dataDir/media-tmp/shell/drafts（内核根无 FileProvider 可映射类型）。
-ALLOWED = {("external-files-path", "Pictures/"), ("files-path", "camera-staging/")}
+# 剪贴板图片复制写入 filesDir/clipboard-staging，供系统粘贴时按 URI 读取。
+ALLOWED = {
+    ("external-files-path", "Pictures/"),
+    ("files-path", "camera-staging/"),
+    ("files-path", "clipboard-staging/"),
+}
 
 
 def local(tag):
@@ -733,6 +738,8 @@ ok "FileProvider paths restricted to allowlist"
 # 清理，UI 清理绝不碰）。壳代码不得引用 kernel 子目录。
 KEEL_MEDIA="$APP/src/main/java/com/huaxia/keel/KeelMedia.kt"
 [[ -f "$KEEL_MEDIA" ]] || fail "missing $KEEL_MEDIA"
+KEEL_CLIPBOARD_IMAGE="$APP/src/main/java/com/huaxia/keel/KeelClipboardImage.kt"
+[[ -f "$KEEL_CLIPBOARD_IMAGE" ]] || fail "missing $KEEL_CLIPBOARD_IMAGE"
 grep -Fq 'MEDIA_ROOT = "media-tmp"' "$KEEL_MEDIA" \
   || fail "KeelMedia.kt must declare MEDIA_ROOT = \"media-tmp\""
 grep -Fq 'SHELL_DIR = "shell"' "$KEEL_MEDIA" \
@@ -766,8 +773,35 @@ grep -Fq 'fn startup_shell_sweep' "$ROOT/src-tauri/src/cache.rs" \
   || fail "cache.rs must own the synchronous startup shell sweep"
 grep -Fq 'cache::startup_shell_sweep' "$ROOT/src-tauri/src/core.rs" \
   || fail "core startup must run the shell sweep under its storage lease"
+awk '/fn startup_maintenance\(/,/^}/' "$ROOT/src-tauri/src/cache.rs" \
+  | grep -Fq 'dirs.clipboard_staging' \
+  || fail "startup maintenance must clear clipboard-staging"
+awk '/fn startup_shell_sweep\(/,/^}/' "$ROOT/src-tauri/src/cache.rs" \
+  | grep -Fq 'dirs.clipboard_staging' \
+  || fail "the startup shell sweep must clear clipboard-staging"
+awk '/fn clear\(/,/^}/' "$ROOT/src-tauri/src/cache.rs" \
+  | grep -Fq 'dirs.clipboard_staging' \
+  || fail "cache clear must clear clipboard-staging"
 grep -Fq 'File(context.filesDir, "camera-staging")' "$KEEL_MEDIA" \
   || fail "camera staging must be filesDir/camera-staging (matches the FileProvider files-path)"
+grep -Fq 'File(context.filesDir, "clipboard-staging")' "$KEEL_MEDIA" \
+  || fail "clipboard staging must be filesDir/clipboard-staging (matches the FileProvider files-path)"
+if grep -F 'File(context.filesDir, "clipboard-staging")' "$KEEL_MEDIA" | grep -Fq 'mkdirs'; then
+  fail "clipboard staging cleanup must not mkdirs the staging directory"
+fi
+grep -Fq 'internal const val CLIPBOARD_STAGING_DIR_NAME = "clipboard-staging"' "$KEEL_CLIPBOARD_IMAGE" \
+  || fail "KeelClipboardImage.kt must declare CLIPBOARD_STAGING_DIR_NAME = \"clipboard-staging\""
+grep -Fq 'const CLIPBOARD_STAGING_DIR: &str = "clipboard-staging";' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core.rs must declare CLIPBOARD_STAGING_DIR = \"clipboard-staging\""
+grep -Fq 'path="clipboard-staging/"' "$APP/src/main/res/xml/file_paths.xml" \
+  || fail "file_paths.xml must map clipboard-staging/"
+grep -B1 -F 'fun writeImage(context: Context, bytes: ByteArray?, mime: String?): Boolean' \
+  "$KEEL_CLIPBOARD_IMAGE" | grep -Fq '@JvmStatic' \
+  || fail "KeelClipboardImage.writeImage must stay @JvmStatic with its JNI signature"
+grep -Fq 'const CLIPBOARD_IMAGE_CLASS: &str = "com.huaxia.keel.KeelClipboardImage";' "$BRIDGE_SOURCE" \
+  || fail "bridge.rs must keep CLIPBOARD_IMAGE_CLASS = com.huaxia.keel.KeelClipboardImage"
+grep -Fq '(Landroid/content/Context;[BLjava/lang/String;)Z' "$BRIDGE_SOURCE" \
+  || fail "bridge.rs must keep the KeelClipboardImage.writeImage JNI signature"
 if grep -Eq '"media-tmp/kernel"|"kernel"' "$KEEL_MEDIA"; then
   fail "KeelMedia.kt must not address the kernel media subtree"
 fi
@@ -821,11 +855,35 @@ awk '/fun mediaCleanupAll\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'cameraStagingD
   || fail "mediaCleanupAll must clear camera-staging (lock/exit/fail-closed)"
 awk '/fun mediaCleanupReceived\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'cameraStagingDir(context)' \
   || fail "mediaCleanupReceived must clear camera-staging (logout)"
+awk '/fun mediaCleanupAll\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'cleanupClipboardStaging(context)' \
+  || fail "mediaCleanupAll must clear clipboard-staging via the fail-closed helper (lock/exit/fail-closed)"
+awk '/fun mediaCleanupReceived\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'cleanupClipboardStaging(context)' \
+  || fail "mediaCleanupReceived must clear clipboard-staging via the fail-closed helper (logout)"
+if awk '/fun mediaCleanup\(/,/^    }$/' "$KEEL_MEDIA" | grep -Eq 'clipboardStagingDir|cleanupClipboardStaging'; then
+  fail "mediaCleanup must never touch clipboard staging (drafts only)"
+fi
+grep -Fq 'cleanupClipboardStagingDir(context.filesDir, clipboardStagingDir(context))' "$KEEL_MEDIA" \
+  || fail "clipboard staging cleanup must route through the fail-closed helper"
+awk '/fun cleanupClipboardStagingDir\(/,/^}/' "$KEEL_MEDIA" | grep -Fq 'Files.isSymbolicLink(dir.toPath())' \
+  || fail "clipboard staging cleanup must fail closed on a symlinked directory"
+awk '/fun cleanupClipboardStagingDir\(/,/^}/' "$KEEL_MEDIA" | grep -Fq 'canonicalDir.parentFile != filesDir.canonicalFile' \
+  || fail "clipboard staging cleanup must verify the canonical parent is filesDir"
+if awk '/fun cleanupClipboardStagingDir\(/,/^}/' "$KEEL_MEDIA" | grep -Fq 'mkdirs'; then
+  fail "clipboard staging cleanup must not recreate the directory with mkdirs"
+fi
 if grep -Eq 'File\(tempDir\(context\), "(import|send|voice|capture)-' "$KEEL_MEDIA"; then
   fail "Kotlin must not name drafts files itself (stage- files belong to the adopt helper)"
 fi
-grep -Fq '&dirs.camera_staging, &dirs.legacy' "$ROOT/src-tauri/src/core.rs" \
+grep -Fq 'for path in [&dirs.camera_staging, &dirs.legacy]' "$ROOT/src-tauri/src/core.rs" \
   || fail "the erase segment must clear camera-staging and the legacy media tree"
+grep -Fq 'let Err(error) = std::fs::remove_dir_all(&dirs.clipboard_staging)' "$ROOT/src-tauri/src/core.rs" \
+  || fail "the erase segment must clear clipboard-staging"
+grep -Fq '"{label}: clipboard_staging could not be removed"' "$ROOT/src-tauri/src/core.rs" \
+  || fail "the erase clipboard-staging failure log must use a static label"
+if awk '/remove_dir_all\(&dirs.clipboard_staging\)/,/^            }$/' "$ROOT/src-tauri/src/core.rs" \
+  | grep -Fq 'path.display()'; then
+  fail "the erase clipboard-staging failure must not log the directory path"
+fi
 grep -Fq 'erasing_account_data_clears_camera_staging_and_the_legacy_media_tree' \
   "$ROOT/src-tauri/src/core.rs" \
   || fail "the erase camera-staging coverage must stay pinned by its test"
@@ -1390,6 +1448,9 @@ grep -Eq '^-keep class com\.huaxia\.keel\.KeelCacheWorker \{ \*; \}[[:space:]]*$
 grep -Eq '^-keep class com\.huaxia\.keel\.KeelMedia \{ \*; \}[[:space:]]*$' \
   "$PROGUARD" \
   || fail "proguard-rules.pro must keep KeelMedia for the JNI caller"
+grep -Eq '^-keep class com\.huaxia\.keel\.KeelClipboardImage \{ \*; \}[[:space:]]*$' \
+  "$PROGUARD" \
+  || fail "proguard-rules.pro must keep KeelClipboardImage for the JNI caller"
 grep -Eq '^-keep class com\.huaxia\.keel\.KeelPlatform \{ \*; \}[[:space:]]*$' \
   "$PROGUARD" \
   || fail "proguard-rules.pro must keep KeelPlatform for the JNI bridge"

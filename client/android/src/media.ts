@@ -187,6 +187,26 @@ export async function cleanupTemp(): Promise<number> {
   return invoke<number>("media_cleanup_temp");
 }
 
+/**
+ * Copies one ready local image file to the system clipboard. Only a literal
+ * `true` from the shell counts as success; any refusal, unexpected value or
+ * rejected command resolves false so the menu can show its failure hint.
+ */
+export async function writeImageToClipboard(
+  path: string,
+  mime: string,
+): Promise<boolean> {
+  try {
+    const written = await invoke<boolean>("clipboard_write_image", {
+      path,
+      mime,
+    });
+    return written === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Encrypts and uploads one object; the response carries its server mediaId. */
 export function uploadMedia(
   request: MediaUploadRequest,
@@ -405,6 +425,7 @@ export function createAndroidMedia(): MediaAdapter {
     recordStop,
     recordCancel,
     cleanupTemp,
+    writeImageToClipboard,
     displayUrl: (path) => convertFileSrc(path),
     sendMedia: sendMediaMessage,
     download: downloadWithProgress,

@@ -319,6 +319,12 @@ impl AndroidPlatform {
         Ok(false)
     }
 
+    /// Host builds have no clipboard image staging; copying always answers
+    /// "not copied".
+    pub fn write_clipboard_image(&self, _bytes: &[u8], _mime: &str) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
     pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {
         Err(PlatformError::new(PlatformErrorCode::NotConfigured))
     }

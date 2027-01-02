@@ -5,4 +5,7 @@
   <!-- 相机占位文件：filesDir/camera-staging；拍完立即移入 media-tmp/shell 并删除占位。
        内核 media-tmp 根没有 FileProvider 可映射的类型，故只有相机这一步走 filesDir。 -->
   <files-path name="camera_staging" path="camera-staging/" />
+  <!-- 剪贴板图片复制：filesDir/clipboard-staging；只写单张 staging 拷贝，
+       系统粘贴时经 FileProvider 授予临时读权限。 -->
+  <files-path name="clipboard_staging" path="clipboard-staging/" />
 </paths>

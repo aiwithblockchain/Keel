@@ -112,6 +112,40 @@ pub fn clipboard_read_text(state: State<'_, CoreState>) -> Result<Option<String>
         .map_err(|_| crate::error::internal())
 }
 
+/// Copies a ready image file into the system clipboard as a content URI
+/// backed by the shell's clipboard staging directory. Malformed input fails
+/// with INVALID_INPUT; an unreadable, empty, oversized or mismatching file
+/// and any staging/clipboard failure answer false.
+#[tauri::command]
+pub async fn clipboard_write_image(
+    state: State<'_, CoreState>,
+    path: String,
+    mime: String,
+) -> Result<bool, CommandError> {
+    guard_not_invalidated(&state)?;
+    let mime =
+        crate::clipboard_image::normalize_mime(&mime).ok_or_else(crate::error::invalid_input)?;
+    let platform = state.platform().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(data_dir) = platform.app_data_dir() else {
+            return Ok(false);
+        };
+        let allowed_root = data_dir
+            .join(crate::core::MEDIA_ROOT_DIR)
+            .join(crate::core::MEDIA_SHELL_DIR);
+        let bytes = match crate::clipboard_image::read_for_clipboard(&path, mime, &allowed_root) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok(false),
+            Err(()) => return Err(crate::error::invalid_input()),
+        };
+        Ok(platform
+            .write_clipboard_image(&bytes, mime)
+            .unwrap_or(false))
+    })
+    .await
+    .map_err(|_| crate::error::internal())?
+}
+
 /// Opaque marker of the clipboard text at export time; the export page pairs
 /// it with `clipboard_clear_if_unchanged` on its own timer. This command stays
 /// behind the terminal invalidation gate.

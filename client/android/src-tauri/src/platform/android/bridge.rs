@@ -759,6 +759,38 @@ pub fn save_image(png_base64: &str, file_name: &str) -> Result<bool, PlatformErr
     })
 }
 
+const CLIPBOARD_IMAGE_CLASS: &str = "com.huaxia.keel.KeelClipboardImage";
+
+/// Stages an already validated image (JPEG/PNG bytes) under
+/// `filesDir/clipboard-staging` in its own class and publishes the FileProvider
+/// URI on the system clipboard. Blocks on file I/O, so callers run it on a
+/// worker thread only.
+pub fn write_clipboard_image(bytes: &[u8], mime: &str) -> Result<bool, PlatformError> {
+    with_env(|env, context| {
+        let class = class_by_name(env, &context, CLIPBOARD_IMAGE_CLASS)?;
+        let data = env
+            .byte_array_from_slice(bytes)
+            .map_err(|_| jni_failure())?;
+        let mime = env.new_string(mime).map_err(|_| jni_failure())?;
+        match env.call_static_method(
+            &class,
+            "writeImage",
+            "(Landroid/content/Context;[BLjava/lang/String;)Z",
+            &[
+                JValue::Object(&context),
+                JValue::Object(&data),
+                JValue::Object(&mime),
+            ],
+        ) {
+            Ok(value) => value.z().map_err(|_| jni_failure()),
+            Err(_) => {
+                let _ = env.exception_clear();
+                Err(jni_failure())
+            }
+        }
+    })
+}
+
 pub async fn wrap(mwk: &[u8], replace_existing: bool) -> Result<Vec<u8>, PlatformError> {
     request("wrap", mwk, Some(replace_existing)).await
 }

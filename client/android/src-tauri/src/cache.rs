@@ -54,6 +54,7 @@ pub struct ShellCacheDirs {
     pub drafts: PathBuf,
     pub files_root: PathBuf,
     pub camera_staging: PathBuf,
+    pub clipboard_staging: PathBuf,
     pub legacy: PathBuf,
 }
 
@@ -248,8 +249,9 @@ pub struct MaintenanceOutcome {
     pub ok: bool,
 }
 
-/// The single asynchronous startup pass: clears the kernel view subtree and
-/// the shell received copies. Orphan temp (`camera-staging/`, the legacy
+/// The single asynchronous startup pass: clears the kernel view subtree, the
+/// shell received copies and the clipboard image staging copy (all exported
+/// plaintext copies). Orphan temp (`camera-staging/`, the legacy
 /// `files/media-tmp` root) and runtime drafts are removed by the synchronous,
 /// fenced startup draft sweep in `core::cleanup_drafts_on_startup`, before the
 /// command channel opens; cache commands never touch drafts. The caller holds
@@ -277,15 +279,21 @@ pub fn startup_maintenance(
     let no_exempt = HashSet::new();
     let (freed, files, _skipped, ok) = clear_tree(&dirs.shell_root, &dirs.received, &no_exempt);
     add(freed, files, ok);
+    // Clipboard image staging is a plaintext export copy; it follows the same
+    // lock/logout/exit/invalidation/startup cleanup as received copies.
+    let (freed, files, _skipped, ok) =
+        clear_tree(&dirs.files_root, &dirs.clipboard_staging, &no_exempt);
+    add(freed, files, ok);
     outcome
 }
 
 /// Synchronous startup shell sweep, called by
 /// `core::cleanup_drafts_on_startup` while it holds the storage write side
 /// (this entry never takes the fence itself). Clears the legacy `received-*`
-/// files at the shell root plus the orphan temp trees (`camera-staging/` and
-/// the legacy `files/media-tmp` root). The `received/` and `drafts/` children
-/// and every other shell-root file are deliberately untouched.
+/// files at the shell root plus the orphan temp trees (`camera-staging/`, the
+/// clipboard image staging copy and the legacy `files/media-tmp` root). The
+/// `received/` and `drafts/` children and every other shell-root file are
+/// deliberately untouched.
 pub(crate) fn startup_shell_sweep(dirs: &ShellCacheDirs) -> MaintenanceOutcome {
     let mut outcome = MaintenanceOutcome {
         ok: true,
@@ -294,6 +302,7 @@ pub(crate) fn startup_shell_sweep(dirs: &ShellCacheDirs) -> MaintenanceOutcome {
     let no_exempt = HashSet::new();
     for (root, dir) in [
         (&dirs.files_root, &dirs.camera_staging),
+        (&dirs.files_root, &dirs.clipboard_staging),
         (&dirs.files_root, &dirs.legacy),
     ] {
         let (freed, files, _skipped, ok) = clear_tree(root, dir, &no_exempt);
@@ -349,11 +358,13 @@ pub(crate) fn startup_shell_sweep(dirs: &ShellCacheDirs) -> MaintenanceOutcome {
 }
 
 /// Measures the kernel view cache and database plus the shell trees.
-/// `received/` is part of the view cache, `camera-staging/` and the legacy
-/// root are orphan temp, and runtime `drafts/` is reported as user data.
+/// `received/` and the clipboard image staging copy are part of the view
+/// cache, `camera-staging/` and the legacy root are orphan temp, and runtime
+/// `drafts/` is reported as user data.
 pub fn stats(db_path: &Path, dirs: &ShellCacheDirs, measured_at: u64) -> CacheStatsResponse {
     let view = cache_view_stats(db_path);
     let received = measure(&dirs.shell_root, &dirs.received);
+    let clipboard = measure(&dirs.files_root, &dirs.clipboard_staging);
     let orphan_staging = measure(&dirs.files_root, &dirs.camera_staging);
     let orphan_legacy = measure(&dirs.files_root, &dirs.legacy);
     let drafts = measure(&dirs.shell_root, &dirs.drafts);
@@ -362,8 +373,14 @@ pub fn stats(db_path: &Path, dirs: &ShellCacheDirs, measured_at: u64) -> CacheSt
     // bound (symlink, unreadable).
     let (media_bytes, media_precise) = cache_media_objects_bytes(db_path);
 
-    let view_bytes = view.bytes.saturating_add(received.bytes);
-    let view_files = view.files.saturating_add(received.files);
+    let view_bytes = view
+        .bytes
+        .saturating_add(received.bytes)
+        .saturating_add(clipboard.bytes);
+    let view_files = view
+        .files
+        .saturating_add(received.files)
+        .saturating_add(clipboard.files);
     let orphan_bytes = orphan_staging.bytes.saturating_add(orphan_legacy.bytes);
     let orphan_files = orphan_staging.files.saturating_add(orphan_legacy.files);
 
@@ -400,6 +417,7 @@ pub fn stats(db_path: &Path, dirs: &ShellCacheDirs, measured_at: u64) -> CacheSt
         },
         precise: view.precise
             && received.precise
+            && clipboard.precise
             && orphan_staging.precise
             && orphan_legacy.precise
             && media_precise,
@@ -407,12 +425,12 @@ pub fn stats(db_path: &Path, dirs: &ShellCacheDirs, measured_at: u64) -> CacheSt
     }
 }
 
-/// Clears the requested regenerable categories: the kernel view subtree and
-/// the shell `received/` display copies. Runtime drafts, received ciphertext
-/// and the database are never touched; orphan temp belongs to startup
-/// maintenance (design §6.2). Kernel in-flight files are skipped and counted.
-/// The caller holds the storage write side (`lease`) and `cleanup_ops` before
-/// calling.
+/// Clears the requested regenerable categories: the kernel view subtree, the
+/// shell `received/` display copies and the clipboard image staging copy.
+/// Runtime drafts, received ciphertext and the database are never touched;
+/// orphan temp belongs to startup maintenance (design §6.2). Kernel in-flight
+/// files are skipped and counted. The caller holds the storage write side
+/// (`lease`) and `cleanup_ops` before calling.
 pub fn clear(
     lease: &Lease,
     db_path: &Path,
@@ -443,6 +461,12 @@ pub fn clear(
         view_files = view_files.saturating_add(received_files);
         skipped_active = skipped_active.saturating_add(received_skipped);
         ok = ok && received_ok;
+        let (clipboard_freed, clipboard_files, clipboard_skipped, clipboard_ok) =
+            clear_tree(&dirs.files_root, &dirs.clipboard_staging, &active);
+        view_freed = view_freed.saturating_add(clipboard_freed);
+        view_files = view_files.saturating_add(clipboard_files);
+        skipped_active = skipped_active.saturating_add(clipboard_skipped);
+        ok = ok && clipboard_ok;
         freed_bytes = freed_bytes.saturating_add(view_freed);
         results.push(CacheCategoryResult {
             id: CacheCategory::ViewCache,
@@ -535,6 +559,7 @@ mod tests {
             drafts: shell.join("drafts"),
             shell_root: shell,
             camera_staging: files.join("camera-staging"),
+            clipboard_staging: files.join("clipboard-staging"),
             legacy: files.join("media-tmp"),
             files_root: files,
         }
@@ -564,8 +589,9 @@ mod tests {
             .expect("category row")
     }
 
-    /// Puts kernel view (5), received (7), drafts (3), camera staging (4), a
-    /// legacy file (6) and a media ciphertext object (11) under the test root.
+    /// Puts kernel view (5), received (7), clipboard staging (2), drafts (3),
+    /// camera staging (4), a legacy file (6) and a media ciphertext object
+    /// (11) under the test root.
     fn populate(root: &Path, dirs: &ShellCacheDirs) -> PathBuf {
         let db = db_path(root);
         put(
@@ -574,6 +600,7 @@ mod tests {
             5,
         );
         put(&dirs.received, "received.bin", 7);
+        put(&dirs.clipboard_staging, "keel-clip.jpg", 2);
         put(&dirs.drafts, "draft.bin", 3);
         put(&dirs.camera_staging, "capture.bin", 4);
         put(&dirs.legacy, "legacy.bin", 6);
@@ -595,18 +622,19 @@ mod tests {
 
         let stats = stats(&db, &dirs, 7);
 
-        // View cache = kernel 5 + received 7; orphans = camera 4 + legacy 6.
-        assert_eq!(row(&stats, CacheCategory::ViewCache).bytes, 12);
-        assert_eq!(row(&stats, CacheCategory::ViewCache).file_count, Some(2));
+        // View cache = kernel 5 + received 7 + clipboard 2; orphans = camera
+        // 4 + legacy 6.
+        assert_eq!(row(&stats, CacheCategory::ViewCache).bytes, 14);
+        assert_eq!(row(&stats, CacheCategory::ViewCache).file_count, Some(3));
         assert_eq!(row(&stats, CacheCategory::OrphanTemp).bytes, 10);
         assert_eq!(row(&stats, CacheCategory::Thumbnails).bytes, 0);
         assert_eq!(row(&stats, CacheCategory::Logs).bytes, 0);
-        assert_eq!(stats.total_bytes, 22);
+        assert_eq!(stats.total_bytes, 24);
         assert_eq!(stats.user_data.database_bytes, 16);
         assert_eq!(stats.user_data.draft_bytes, 3);
         // The media ciphertext store is user data: measured, never a category.
         assert_eq!(stats.user_data.media_objects_bytes, 11);
-        assert_eq!(stats.total_bytes, 22);
+        assert_eq!(stats.total_bytes, 24);
         assert!(stats.precise);
         assert_eq!(stats.measured_at, 7);
         let _ = fs::remove_dir_all(&root);
@@ -642,14 +670,18 @@ mod tests {
 
         let response = clear(&lease_for(&root), &db, &dirs, &CacheClearRequest::default());
 
-        assert_eq!(response.freed_bytes, 12);
+        assert_eq!(response.freed_bytes, 14);
         assert_eq!(response.skipped_active, 0);
         assert_eq!(response.results.len(), 1);
         assert_eq!(response.results[0].id, CacheCategory::ViewCache);
         assert!(response.results[0].ok);
-        assert_eq!(response.results[0].freed_bytes, 12);
-        assert_eq!(response.results[0].file_count, 2);
+        assert_eq!(response.results[0].freed_bytes, 14);
+        assert_eq!(response.results[0].file_count, 3);
         assert!(!dirs.received.join("received.bin").exists());
+        assert!(
+            !dirs.clipboard_staging.join("keel-clip.jpg").exists(),
+            "clipboard staging is a plaintext export copy cleared with the view cache"
+        );
         // Runtime drafts are user data and in-flight-safe; orphan temp is
         // startup maintenance's job.
         assert!(dirs.drafts.join("draft.bin").exists());
@@ -676,6 +708,7 @@ mod tests {
         assert!(response.results.is_empty());
         assert_eq!(response.freed_bytes, 0);
         assert!(dirs.received.join("received.bin").exists());
+        assert!(dirs.clipboard_staging.join("keel-clip.jpg").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -688,10 +721,10 @@ mod tests {
         let outcome = startup_maintenance(&lease_for(&root), &db, &dirs);
 
         assert!(outcome.ok);
-        assert_eq!(outcome.freed_bytes, 12);
-        // kernel + received; drafts and orphan temp belong to the synchronous
-        // fenced startup sweep.
-        assert_eq!(outcome.files, 2);
+        assert_eq!(outcome.freed_bytes, 14);
+        // kernel + received + clipboard staging; drafts and camera/orphan temp
+        // belong to the synchronous fenced startup sweep.
+        assert_eq!(outcome.files, 3);
         assert!(!db
             .parent()
             .unwrap()
@@ -700,6 +733,10 @@ mod tests {
             .join("view.bin")
             .exists());
         assert!(!dirs.received.join("received.bin").exists());
+        assert!(
+            !dirs.clipboard_staging.join("keel-clip.jpg").exists(),
+            "clipboard staging clears with the received copies"
+        );
         assert!(
             dirs.camera_staging.join("capture.bin").exists(),
             "the async pass never touches orphan temp"
@@ -723,10 +760,11 @@ mod tests {
         let outcome = startup_shell_sweep(&dirs);
 
         assert!(outcome.ok);
-        // camera 4 + legacy 6 + the legacy shell-root copy 5.
-        assert_eq!(outcome.freed_bytes, 15);
-        assert_eq!(outcome.files, 3);
+        // camera 4 + clipboard 2 + legacy 6 + the legacy shell-root copy 5.
+        assert_eq!(outcome.freed_bytes, 17);
+        assert_eq!(outcome.files, 4);
         assert!(!dirs.camera_staging.join("capture.bin").exists());
+        assert!(!dirs.clipboard_staging.join("keel-clip.jpg").exists());
         assert!(!dirs.legacy.join("legacy.bin").exists());
         assert!(!dirs.shell_root.join("received-old.jpg").exists());
         assert!(
@@ -765,6 +803,38 @@ mod tests {
         assert!(!outcome.ok);
         assert!(outside.join("secret.bin").exists(), "never follow a link");
         assert!(dirs.drafts.join("draft.bin").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_clipboard_staging_tree_fails_closed() {
+        let root = root("clipboard-symlink");
+        let dirs = shell_dirs(&root);
+        let db = db_path(&root);
+        let outside = root.join("outside");
+        put(&outside, "secret.jpg", 9);
+        fs::create_dir_all(&dirs.files_root).unwrap();
+        std::os::unix::fs::symlink(&outside, &dirs.clipboard_staging).unwrap();
+
+        let stats = stats(&db, &dirs, 0);
+        assert_eq!(row(&stats, CacheCategory::ViewCache).bytes, 0);
+        assert!(
+            !stats.precise,
+            "an untrusted clipboard staging tree is a lower bound"
+        );
+
+        let response = clear(&lease_for(&root), &db, &dirs, &CacheClearRequest::default());
+        assert!(!response.results[0].ok);
+        assert!(outside.join("secret.jpg").exists(), "never follow a link");
+
+        let outcome = startup_maintenance(&lease_for(&root), &db, &dirs);
+        assert!(!outcome.ok);
+        assert!(outside.join("secret.jpg").exists(), "never follow a link");
+
+        let outcome = startup_shell_sweep(&dirs);
+        assert!(!outcome.ok);
+        assert!(outside.join("secret.jpg").exists(), "never follow a link");
         let _ = fs::remove_dir_all(&root);
     }
 

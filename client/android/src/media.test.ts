@@ -8,6 +8,7 @@ import type { MediaSendOptions } from "@keel/ui";
 import {
   buildMediaUploadRequest,
   buildMessageAttachment,
+  createAndroidMedia,
   imageToJpeg,
   libraryAlbums,
   libraryImport,
@@ -610,4 +611,140 @@ test("library commands decode shell tuples and pass original through", async () 
     path: "/tmp/import-1.jpg",
     original: false,
   });
+});
+
+function spyClipboardConsole(): { output: string[]; restore: () => void } {
+  const output: string[] = [];
+  const previousLog = console.log;
+  const previousWarn = console.warn;
+  const previousError = console.error;
+  const record = (...args: unknown[]) => {
+    output.push(args.map((arg) => String(arg)).join(" "));
+  };
+  console.log = record;
+  console.warn = record;
+  console.error = record;
+  return {
+    output,
+    restore: () => {
+      console.log = previousLog;
+      console.warn = previousWarn;
+      console.error = previousError;
+    },
+  };
+}
+
+test("writeImageToClipboard forwards path and mime and accepts only literal true", async () => {
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const adapter = createAndroidMedia();
+  const copy = adapter.writeImageToClipboard;
+  assert.ok(copy, "Android adapter must expose writeImageToClipboard");
+  const consoleSpy = spyClipboardConsole();
+  try {
+    await withTauriInvoke(
+      (cmd, args) => {
+        calls.push({ cmd, args });
+        return true;
+      },
+      async () => {
+        assert.equal(await copy("/tmp/keel-media/a.jpg", "image/jpeg"), true);
+        assert.equal(await copy("/tmp/keel-media/b.png", "image/png"), true);
+        // The adapter passes inputs through untouched; validation lives in the shell.
+        assert.equal(await copy("/tmp/keel-media/raw.gif", "image/gif"), true);
+      },
+    );
+
+    assert.deepEqual(calls, [
+      {
+        cmd: "clipboard_write_image",
+        args: { path: "/tmp/keel-media/a.jpg", mime: "image/jpeg" },
+      },
+      {
+        cmd: "clipboard_write_image",
+        args: { path: "/tmp/keel-media/b.png", mime: "image/png" },
+      },
+      {
+        cmd: "clipboard_write_image",
+        args: { path: "/tmp/keel-media/raw.gif", mime: "image/gif" },
+      },
+    ]);
+  } finally {
+    consoleSpy.restore();
+  }
+  assert.deepEqual(
+    consoleSpy.output,
+    [],
+    "writeImageToClipboard must not log path, mime or command",
+  );
+});
+
+test("writeImageToClipboard treats every non-true shell reply as false", async () => {
+  const adapter = createAndroidMedia();
+  const copy = adapter.writeImageToClipboard;
+  assert.ok(copy, "Android adapter must expose writeImageToClipboard");
+  const consoleSpy = spyClipboardConsole();
+  try {
+    for (const reply of [false, null, undefined, 1, "true", 0, {}, []]) {
+      let calls = 0;
+      await withTauriInvoke(
+        (cmd) => {
+          assert.equal(cmd, "clipboard_write_image");
+          calls += 1;
+          return reply;
+        },
+        async () => {
+          assert.equal(
+            await copy("/tmp/keel-media/none.jpg", "image/jpeg"),
+            false,
+            `reply=${JSON.stringify(reply)}`,
+          );
+        },
+      );
+      assert.equal(calls, 1);
+    }
+  } finally {
+    consoleSpy.restore();
+  }
+  assert.deepEqual(
+    consoleSpy.output,
+    [],
+    "writeImageToClipboard must not log path, mime or command",
+  );
+});
+
+test("writeImageToClipboard catches command rejection and resolves false", async () => {
+  const adapter = createAndroidMedia();
+  const copy = adapter.writeImageToClipboard;
+  assert.ok(copy, "Android adapter must expose writeImageToClipboard");
+  const consoleSpy = spyClipboardConsole();
+  try {
+    for (const failure of [
+      { code: "INVALID_INPUT" },
+      { code: "INTERNAL" },
+      new Error("synthetic shell failure"),
+    ]) {
+      let calls = 0;
+      await withTauriInvoke(
+        (cmd) => {
+          assert.equal(cmd, "clipboard_write_image");
+          calls += 1;
+          throw failure;
+        },
+        async () => {
+          assert.equal(
+            await copy("/tmp/keel-media/fail.jpg", "image/jpeg"),
+            false,
+          );
+        },
+      );
+      assert.equal(calls, 1);
+    }
+  } finally {
+    consoleSpy.restore();
+  }
+  assert.deepEqual(
+    consoleSpy.output,
+    [],
+    "writeImageToClipboard must not log path, mime, command or error content",
+  );
 });

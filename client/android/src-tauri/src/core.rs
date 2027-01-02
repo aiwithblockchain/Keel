@@ -802,7 +802,8 @@ impl InvalidationShared {
 }
 
 /// Paths needed for the shared received-only cleanup. `startup_maintenance`
-/// clears the kernel view cache and shell `received/` tree only.
+/// clears the kernel view cache, the shell `received/` tree and clipboard
+/// staging only.
 struct InvalidationCleanupContext {
     db_path: PathBuf,
     dirs: crate::cache::ShellCacheDirs,
@@ -815,6 +816,7 @@ fn shell_cache_dirs_from(data: &Path, files: &Path) -> crate::cache::ShellCacheD
         drafts: shell.join(MEDIA_DRAFTS_DIR),
         shell_root: shell,
         camera_staging: files.join(CAMERA_STAGING_DIR),
+        clipboard_staging: files.join(CLIPBOARD_STAGING_DIR),
         legacy: files.join(LEGACY_FILES_MEDIA_DIR),
         files_root: files.to_path_buf(),
     }
@@ -911,8 +913,8 @@ pub(crate) mod schedule_probe {
 /// base path: `media-tmp/shell`. The kernel owns the root's files; the shell
 /// owns only the `shell` subtree. Must stay in sync with KeelMedia.kt
 /// (`MEDIA_ROOT`/`SHELL_DIR`), which check-android.sh asserts.
-const MEDIA_ROOT_DIR: &str = "media-tmp";
-const MEDIA_SHELL_DIR: &str = "shell";
+pub(crate) const MEDIA_ROOT_DIR: &str = "media-tmp";
+pub(crate) const MEDIA_SHELL_DIR: &str = "shell";
 /// Decrypted receive-side files handed to the UI. The shell's draft cleanup
 /// (`media_cleanup_temp`) never touches this subtree; only lock/exit/startup/
 /// fail-closed do. Cache cleanup also treats it as view cache (S7 §3).
@@ -923,6 +925,10 @@ const MEDIA_DRAFTS_DIR: &str = "drafts";
 /// Camera captures stage here through FileProvider; startup maintenance
 /// treats leftover files as orphan temp.
 const CAMERA_STAGING_DIR: &str = "camera-staging";
+/// Clipboard image copies stage here through FileProvider; like received
+/// copies it is a plaintext export cleared on lock/logout/exit/invalidation,
+/// startup maintenance, cache clear and erase.
+const CLIPBOARD_STAGING_DIR: &str = "clipboard-staging";
 /// Legacy shell media root from before the dataDir/shell split; the whole
 /// subtree is orphan temp.
 const LEGACY_FILES_MEDIA_DIR: &str = "media-tmp";
@@ -1920,9 +1926,10 @@ fn finish_session_logout(
 /// fail-closed paths responsive while the erase owns the fence.
 ///
 /// `received_only` now always goes through `cache::startup_maintenance`
-/// (kernel view cache + shell `received/` tree) so drafts, camera staging and
-/// orphan trees are never touched. Returns true when the pass ran and reported
-/// ok; busy/unavailable/failed paths return false for fail-closed callers.
+/// (kernel view cache + shell `received/` tree + clipboard staging) so drafts,
+/// camera staging and orphan trees are never touched. Returns true when the
+/// pass ran and reported ok; busy/unavailable/failed paths return false for
+/// fail-closed callers.
 fn cleanup_shell_under_lease(
     gate: &Arc<StorageGate>,
     received_only: bool,
@@ -1949,7 +1956,8 @@ fn cleanup_shell_under_lease(
 }
 
 /// Explicit logout keeps drafts — they belong to the next session — and clears
-/// only regenerable view cache/received copies via the shared helper.
+/// only regenerable view cache/received copies and clipboard staging via the
+/// shared helper.
 fn cleanup_after_logout(
     gate: &Arc<StorageGate>,
     context: Option<&InvalidationCleanupContext>,
@@ -1958,8 +1966,8 @@ fn cleanup_after_logout(
 }
 
 /// Ordinary lock cleanup: inactive paths still clear drafts together with
-/// received copies; inside an active invalidation gate only received copies
-/// and the view cache are cleared.
+/// received copies and clipboard staging; inside an active invalidation gate
+/// only received copies, clipboard staging and the view cache are cleared.
 fn cleanup_on_lock(
     gate: &Arc<StorageGate>,
     active: bool,
@@ -4499,6 +4507,7 @@ impl CoreInner {
             drafts: shell.join(MEDIA_DRAFTS_DIR),
             shell_root: shell,
             camera_staging: files.join(CAMERA_STAGING_DIR),
+            clipboard_staging: files.join(CLIPBOARD_STAGING_DIR),
             legacy: files.join(LEGACY_FILES_MEDIA_DIR),
             files_root: files,
         })
@@ -4536,8 +4545,9 @@ impl CoreInner {
             return;
         }
         // Inside an active invalidation gate drafts, camera staging and
-        // orphan trees must survive; cold start runs only the shared
-        // received-only maintenance and records cleanup_pending on failure.
+        // orphan trees must survive; clipboard staging clears with the
+        // received copies. Cold start runs only the shared received-only
+        // maintenance and records cleanup_pending on failure.
         if self.session_invalidation_active() {
             if !self.retry_invalidation_cleanup_once() {
                 log_warn("startup received-only cleanup incomplete");
@@ -6625,9 +6635,9 @@ impl CoreInner {
             ));
             complete = false;
         }
-        // The kernel and Kotlin media cleanups cover media-tmp; camera staging
-        // (filesDir) and the legacy files-tree media root hold user JPEGs too
-        // and must not survive the erase in this process.
+        // The kernel and Kotlin media cleanups cover media-tmp; camera staging,
+        // clipboard staging (filesDir) and the legacy files-tree media root
+        // hold user images too and must not survive the erase in this process.
         if let Ok(dirs) = self.shell_cache_dirs() {
             for path in [&dirs.camera_staging, &dirs.legacy] {
                 if let Err(error) = std::fs::remove_dir_all(path) {
@@ -6638,6 +6648,14 @@ impl CoreInner {
                         ));
                         complete = false;
                     }
+                }
+            }
+            if let Err(error) = std::fs::remove_dir_all(&dirs.clipboard_staging) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log_warn(&format!(
+                        "{label}: clipboard_staging could not be removed"
+                    ));
+                    complete = false;
                 }
             }
         } else {
@@ -9801,15 +9819,21 @@ mod tests {
         let received = shell.join(MEDIA_RECEIVED_DIR);
         let drafts = shell.join(MEDIA_DRAFTS_DIR);
         let staging = dir.join(FILES_DIR).join(CAMERA_STAGING_DIR);
+        let clipboard = dir.join(FILES_DIR).join(CLIPBOARD_STAGING_DIR);
         write_file(&received.join("received.jpg"), b"r");
         write_file(&drafts.join("draft.jpg"), b"d");
         write_file(&staging.join("staging.jpg"), b"s");
+        write_file(&clipboard.join("keel-clip.jpg"), b"c");
         let gate = Arc::new(StorageGate::new(dir.clone()));
         let context = cleanup_context_for(Some(&dir)).expect("cleanup context");
 
         cleanup_after_logout(&gate, Some(&context));
 
         assert!(!received.join("received.jpg").exists(), "received copies go");
+        assert!(
+            !clipboard.join("keel-clip.jpg").exists(),
+            "clipboard staging is a plaintext export and goes with received copies"
+        );
         assert!(drafts.join("draft.jpg").exists(), "drafts must survive logout");
         assert!(
             staging.join("staging.jpg").exists(),
@@ -13956,19 +13980,22 @@ mod tests {
             .join(MEDIA_SHELL_DIR)
             .join(MEDIA_DRAFTS_DIR);
         let camera = dir.join(FILES_DIR).join(CAMERA_STAGING_DIR);
+        let clipboard = dir.join(FILES_DIR).join(CLIPBOARD_STAGING_DIR);
         let legacy = dir.join(FILES_DIR).join(LEGACY_FILES_MEDIA_DIR);
         for (path, name) in [
             (&kernel, "view.bin"),
             (&received, "received.jpg"),
             (&drafts, "draft.jpg"),
             (&camera, "capture.jpg"),
+            (&clipboard, "keel-clip.jpg"),
             (&legacy, "old.jpg"),
         ] {
             std::fs::create_dir_all(path).unwrap();
             std::fs::write(path.join(name), b"x").unwrap();
         }
 
-        // The async pass owns the kernel view cache and the received copies.
+        // The async pass owns the kernel view cache, the received copies and
+        // the clipboard staging copy.
         inner.startup_maintenance();
 
         assert!(
@@ -13976,6 +14003,10 @@ mod tests {
             "kernel view cache cleared"
         );
         assert!(!received.join("received.jpg").exists(), "received cleared");
+        assert!(
+            !clipboard.join("keel-clip.jpg").exists(),
+            "clipboard staging clears with the received copies"
+        );
         assert!(
             camera.join("capture.jpg").exists(),
             "orphan temp belongs to the synchronous fenced sweep"
@@ -13987,6 +14018,10 @@ mod tests {
         inner.cleanup_drafts_on_startup();
 
         assert!(!camera.join("capture.jpg").exists(), "camera staging swept");
+        assert!(
+            !clipboard.join("keel-clip.jpg").exists(),
+            "clipboard staging swept"
+        );
         assert!(!legacy.join("old.jpg").exists(), "legacy tree swept");
         assert!(
             drafts.join("draft.jpg").exists(),
@@ -14695,8 +14730,10 @@ mod tests {
     fn erasing_account_data_clears_camera_staging_and_the_legacy_media_tree() {
         let (dir, inner, _clock, _events) = imported_core("erase-shell-media");
         let camera = dir.join(FILES_DIR).join(CAMERA_STAGING_DIR);
+        let clipboard = dir.join(FILES_DIR).join(CLIPBOARD_STAGING_DIR);
         let legacy = dir.join(FILES_DIR).join(LEGACY_FILES_MEDIA_DIR);
         write_file(&camera.join("capture.jpg"), b"x");
+        write_file(&clipboard.join("keel-clip.jpg"), b"x");
         write_file(&legacy.join("old.jpg"), b"x");
         let drafts = dir
             .join(MEDIA_ROOT_DIR)
@@ -14707,12 +14744,16 @@ mod tests {
         inner.erase_local_data(EraseReason::AccountDelete).expect("erase");
         assert!(!camera.exists(), "camera staging must not survive an erase");
         assert!(
+            !clipboard.exists(),
+            "clipboard staging must not survive an erase"
+        );
+        assert!(
             !legacy.exists(),
             "the legacy media tree must not survive an erase"
         );
 
         // The startup sweep still keeps runtime drafts: the erase removal is
-        // limited to the two shell trees above and never widens that rule.
+        // limited to the three shell trees above and never widens that rule.
         inner.startup_maintenance();
         assert!(
             drafts.join("draft.jpg").exists(),
@@ -17509,11 +17550,19 @@ mod tests {
         let dir = temp_dir("exit-active");
         let (inner, _clock, _events) = test_core_ports(dir.clone());
         let (received, draft, view, staging, _legacy) = seed_invalidation_media(&dir);
+        let clipboard = write_file(
+            &dir.join(FILES_DIR).join(CLIPBOARD_STAGING_DIR).join("keel-clip.jpg"),
+            b"c",
+        );
         write_marker_file(&dir, None, 4409);
 
         inner.exit_cleanup();
         assert!(!received.exists(), "received copy cleared under valid marker");
         assert!(!view.exists(), "kernel view cache cleared under valid marker");
+        assert!(
+            !clipboard.exists(),
+            "clipboard staging cleared under valid marker"
+        );
         assert!(draft.exists(), "drafts preserved under active marker");
         assert!(staging.exists(), "camera staging preserved under active marker");
         assert!(invalidation_marker_path_for(&dir).exists());
@@ -17562,11 +17611,19 @@ mod tests {
         let dir = temp_dir("startup-marker");
         let (inner, _clock, _events) = test_core_ports(dir.clone());
         let (received, draft, view, staging, legacy) = seed_invalidation_media(&dir);
+        let clipboard = write_file(
+            &dir.join(FILES_DIR).join(CLIPBOARD_STAGING_DIR).join("keel-clip.jpg"),
+            b"c",
+        );
         write_marker_file(&dir, None, 4409);
 
         inner.cleanup_drafts_on_startup();
         assert!(!received.exists(), "received-only pass clears received");
         assert!(!view.exists(), "received-only pass clears kernel view cache");
+        assert!(
+            !clipboard.exists(),
+            "received-only pass clears clipboard staging"
+        );
         assert!(draft.exists(), "drafts preserved on cold start with marker");
         assert!(staging.exists(), "camera staging preserved");
         assert!(legacy.exists(), "legacy orphan media preserved");
@@ -17608,6 +17665,10 @@ mod tests {
         let dir = temp_dir("guard-invalidated");
         let (inner, _clock, _events) = test_core_ports(dir.clone());
         let (received, draft, view, _, _) = seed_invalidation_media(&dir);
+        let clipboard = write_file(
+            &dir.join(FILES_DIR).join(CLIPBOARD_STAGING_DIR).join("keel-clip.jpg"),
+            b"c",
+        );
         write_marker_file(&dir, None, 4409);
         let state = CoreState {
             inner: Arc::new(inner),
@@ -17620,10 +17681,15 @@ mod tests {
         assert!(received.exists(), "guard must not run fail_closed cleanup");
         assert!(view.exists());
         assert!(draft.exists());
+        assert!(clipboard.exists());
 
         state.fail_closed_cleanup();
         assert!(!received.exists());
         assert!(!view.exists());
+        assert!(
+            !clipboard.exists(),
+            "fail-closed cleanup also clears clipboard staging"
+        );
         assert!(draft.exists(), "fail-closed cleanup is received-only");
         assert!(invalidation_marker_path_for(&dir).exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -17998,6 +18064,10 @@ mod tests {
     fn force_invalidate_lock_never_emits_app_locked_and_preserves_drafts() {
         let (dir, inner, _clock, events) = imported_core("force-invalidate");
         let (received, draft, view, staging, _) = seed_invalidation_media(&dir);
+        let clipboard = write_file(
+            &dir.join(FILES_DIR).join(CLIPBOARD_STAGING_DIR).join("keel-clip.jpg"),
+            b"c",
+        );
         inner.messaging_events.clear_recorded_events();
         inner.begin_terminal_invalidation(4409);
         let marker_path = invalidation_marker_path_for(&dir);
@@ -18016,6 +18086,7 @@ mod tests {
         assert!(invalidation_marker_path_for(&dir).exists());
         assert!(!received.exists(), "received display copy cleared");
         assert!(!view.exists(), "view cache cleared");
+        assert!(!clipboard.exists(), "clipboard staging cleared");
         assert!(draft.exists(), "drafts preserved");
         assert!(staging.exists(), "camera staging preserved");
         assert!(inner.locked_secure.load(Ordering::SeqCst));
@@ -18321,6 +18392,12 @@ mod tests {
                 .join("capture.jpg"),
             &[5],
         );
+        let clipboard = write_file(
+            &dir.join(FILES_DIR)
+                .join(CLIPBOARD_STAGING_DIR)
+                .join("keel-clip.jpg"),
+            &[7],
+        );
         let legacy = write_file(
             &dir.join(FILES_DIR).join(LEGACY_FILES_MEDIA_DIR).join("old.jpg"),
             &[6],
@@ -18345,7 +18422,16 @@ mod tests {
             "shell erase clears the token store without a MessagingService lock hook"
         );
         assert!(!dir.join(KEYSTORE_FILE).exists());
-        for path in [&db, &wal, &shm, &settings, &media_object, &camera, &legacy] {
+        for path in [
+            &db,
+            &wal,
+            &shm,
+            &settings,
+            &media_object,
+            &camera,
+            &clipboard,
+            &legacy,
+        ] {
             assert!(!path.exists(), "{} must be gone", path.display());
         }
         assert!(!dir.join(MEDIA_OBJECTS_DIR).exists());

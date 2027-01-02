@@ -446,6 +446,10 @@ impl AndroidPlatform {
         bridge::save_image(png_base64, file_name)
     }
 
+    pub fn write_clipboard_image(&self, bytes: &[u8], mime: &str) -> Result<bool, PlatformError> {
+        bridge::write_clipboard_image(bytes, mime)
+    }
+
     /// Synchronous variant used by security-critical paths that already run on a
     /// blocking thread.
     pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {

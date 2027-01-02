@@ -21,6 +21,8 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -281,6 +283,18 @@ object KeelMedia {
     // this dir, so only the capture itself ever stages under filesDir.
     private fun cameraStagingDir(context: Context): File =
         File(context.filesDir, "camera-staging").apply { mkdirs() }
+
+    // Clipboard staging cleanup must never recreate this directory; the
+    // fail-closed helper validates it without mkdirs before deleting anything.
+    private fun clipboardStagingDir(context: Context): File =
+        File(context.filesDir, "clipboard-staging")
+
+    private fun cleanupClipboardStaging(context: Context): Int =
+        try {
+            cleanupClipboardStagingDir(context.filesDir, clipboardStagingDir(context))
+        } catch (_: Throwable) {
+            0
+        }
 
     private fun captureImage(context: Context, activity: Activity): String {
         val placeholder = File(cameraStagingDir(context), "capture-${UUID.randomUUID()}.jpg")
@@ -1044,9 +1058,9 @@ object KeelMedia {
     }
 
     /**
-     * Lock/exit/startup/fail-closed: drafts, received display copies, and the
-     * camera placeholder files. The shell takes the storage write side before
-     * calling this.
+     * Lock/exit/startup/fail-closed: drafts, received display copies, the
+     * clipboard image staging copy and camera placeholder files. The shell
+     * takes the storage write side before calling this.
      */
     @JvmStatic
     fun mediaCleanupAll(context: Context): String {
@@ -1056,14 +1070,15 @@ object KeelMedia {
                 removeFiles(receivedDir(context)) +
                 removeFiles(libraryThumbsDir(context)) +
                 removeFiles(libraryPreviewsDir(context)) +
+                cleanupClipboardStaging(context) +
                 removeFiles(cameraStagingDir(context))
         return join("OK", removed.toString())
     }
 
     /**
-     * Explicit logout: received display copies, picker caches and camera
-     * placeholders. Drafts belong to the next session and are cleared only by
-     * lock/exit/startup.
+     * Explicit logout: received display copies, picker caches, the clipboard
+     * image staging copy and camera placeholders. Drafts belong to the next
+     * session and are cleared only by lock/exit/startup.
      */
     @JvmStatic
     fun mediaCleanupReceived(context: Context): String {
@@ -1072,6 +1087,7 @@ object KeelMedia {
             removeFiles(receivedDir(context)) +
                 removeFiles(libraryThumbsDir(context)) +
                 removeFiles(libraryPreviewsDir(context)) +
+                cleanupClipboardStaging(context) +
                 removeFiles(cameraStagingDir(context))
         return join("OK", removed.toString())
     }
@@ -1165,4 +1181,33 @@ internal fun libraryKey(id: String): String {
         hash *= 0x00000100000001B3L
     }
     return String.format("%016x", hash)
+}
+
+/**
+ * Fail-closed cleanup for `filesDir/clipboard-staging`. A symlinked directory
+ * or one whose canonical parent is not filesDir is skipped untouched (never
+ * followed, never recreated); entries are removed without following symlinks
+ * and exceptions answer 0. Returns the number of entries removed.
+ */
+internal fun cleanupClipboardStagingDir(filesDir: File, dir: File): Int {
+    return try {
+        if (Files.isSymbolicLink(dir.toPath())) return 0
+        if (!dir.exists() || !dir.isDirectory) return 0
+        val canonicalDir = dir.canonicalFile
+        if (canonicalDir.parentFile != filesDir.canonicalFile) return 0
+        val entries = canonicalDir.listFiles() ?: return 0
+        var removed = 0
+        for (entry in entries) {
+            val path = entry.toPath()
+            if (Files.isSymbolicLink(path)) {
+                if (Files.deleteIfExists(path)) removed += 1
+                continue
+            }
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue
+            if (Files.deleteIfExists(path)) removed += 1
+        }
+        removed
+    } catch (_: Throwable) {
+        0
+    }
 }

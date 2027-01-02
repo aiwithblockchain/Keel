@@ -1,4 +1,5 @@
 mod cache;
+mod clipboard_image;
 mod clock;
 mod commands;
 mod core;
@@ -101,6 +102,7 @@ pub fn run() {
         commands::vault_secret_preview_end,
         commands::clipboard_clear,
         commands::clipboard_read_text,
+        commands::clipboard_write_image,
         commands::clipboard_mark,
         commands::clipboard_clear_if_unchanged,
         commands::permission_get,
@@ -202,6 +204,7 @@ pub fn run() {
         commands::vault_secret_preview_end,
         commands::clipboard_clear,
         commands::clipboard_read_text,
+        commands::clipboard_write_image,
         commands::clipboard_mark,
         commands::clipboard_clear_if_unchanged,
         commands::permission_get,
