@@ -255,11 +255,33 @@ final class KeelSettingsTests: XCTestCase {
         dismissKeyboard()
         tap("Continue")
 
-        waitForStaticText("You’re set", timeout: 40)
+        waitForStaticText("Set your nickname", timeout: 40)
         app.enterOnboardingNickname(TestCredentials.nickname)
-        tap("Start")
+        tap("Next")
+        finishNoticeStep()
         waitForHome(timeout: 15)
         shot("s02-home-unlocked")
+    }
+
+    /// Step 5: the pre-use notice. Ticking the acknowledgement enables the
+    /// primary button, which finishes onboarding.
+    private func finishNoticeStep() {
+        waitForStaticText("Four things to know before you start", timeout: 15)
+        tap("I have read and understand these four points")
+        let start = app.buttons["I understand — get started"]
+        XCTAssertTrue(
+            start.waitForExistence(timeout: 10),
+            "I understand — get started missing on the notice page"
+        )
+        let startEnabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: start
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [startEnabled], timeout: 10), .completed,
+            "I understand — get started stayed disabled after acknowledging the notice"
+        )
+        start.tap()
     }
 
     private func openSecurity() {

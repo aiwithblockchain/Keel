@@ -179,6 +179,14 @@ final class KeelImportTests: XCTestCase {
         button.tap()
     }
 
+    /// Step 5 of onboarding: the pre-use notice. Ticking the acknowledgement
+    /// enables the primary button, which finishes onboarding.
+    private func finishPreUseNotice() {
+        waitForStaticText("Four things to know before you start", timeout: 15)
+        tap("I have read and understand these four points")
+        tapWhenEnabled("I understand — get started")
+    }
+
     /// Home-indicator strip below which the system swallows taps.
     private let bottomGestureBand: CGFloat = 34
 
@@ -351,23 +359,24 @@ final class KeelImportTests: XCTestCase {
         shot("i09-password-filled")
         tap("Continue")
 
-        waitForStaticText("You’re set", timeout: 40)
+        waitForStaticText("Set your nickname", timeout: 40)
         app.enterOnboardingNickname(TestCredentials.nickname)
-        let start = app.buttons["Start"]
+        let next = app.buttons["Next"]
         XCTAssertTrue(
-            start.waitForExistence(timeout: 10),
-            "Start missing on the Done page"
+            next.waitForExistence(timeout: 10),
+            "Next missing on the nickname step"
         )
-        let startEnabled = XCTNSPredicateExpectation(
+        let nextEnabled = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "isEnabled == true"),
-            object: start
+            object: next
         )
         XCTAssertEqual(
-            XCTWaiter.wait(for: [startEnabled], timeout: 10), .completed,
-            "Start stayed disabled after entering the nickname"
+            XCTWaiter.wait(for: [nextEnabled], timeout: 10), .completed,
+            "Next stayed disabled after entering the nickname"
         )
         shot("i10-imported")
-        start.tap()
+        next.tap()
+        finishPreUseNotice()
         waitForChatsRootAfterImport()
         shot("i11-home-unlocked")
 

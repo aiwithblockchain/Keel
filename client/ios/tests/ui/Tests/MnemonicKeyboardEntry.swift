@@ -146,7 +146,7 @@ extension XCUIApplication {
         let headings = [
             "Import recovery phrase",
             "Set a local password",
-            "You’re set",
+            "Set your nickname",
         ]
         var tappedHeading = false
         for label in headings {

@@ -279,11 +279,29 @@ final class KeelFlowTests: XCTestCase {
         tap("Continue")
 
         // Step 4: the kernel commits the vault (disk write + crypto).
-        waitForStaticText("You’re set", timeout: 40)
+        waitForStaticText("Set your nickname", timeout: 40)
         waitForStaticText("Your address", timeout: 10)
         app.enterOnboardingNickname(TestCredentials.nickname)
         shot("05-created")
-        tap("Start")
+        tap("Next")
+
+        // Step 5: the pre-use notice; the acknowledgement enables the primary.
+        waitForStaticText("Four things to know before you start", timeout: 15)
+        tap("I have read and understand these four points")
+        let noticeStart = app.buttons["I understand — get started"]
+        XCTAssertTrue(
+            noticeStart.waitForExistence(timeout: 10),
+            "I understand — get started missing on the notice page"
+        )
+        let noticeStartEnabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: noticeStart
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [noticeStartEnabled], timeout: 10), .completed,
+            "I understand — get started stayed disabled after acknowledging the notice"
+        )
+        noticeStart.tap()
 
         // Home, then lock, then unlock with the password.
         waitForHome(timeout: 15)

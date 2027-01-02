@@ -302,12 +302,33 @@ enum TestOnboarding {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        waitForStaticText(app, "You’re set", timeout: 40, file: file, line: line)
+        waitForStaticText(app, "Set your nickname", timeout: 40, file: file, line: line)
         app.enterOnboardingNickname(TestCredentials.nickname, file: file, line: line)
-        let start = app.buttons["Start"]
-        waitForEnabled(start, label: "Start", timeout: 10, file: file, line: line)
-        start.tap()
+        let next = app.buttons["Next"]
+        waitForEnabled(next, label: "Next", timeout: 10, file: file, line: line)
+        next.tap()
+        finishNoticeStep(app, file: file, line: line)
         waitForHome(app, timeout: 20, file: file, line: line)
+    }
+
+    /// Step 5: the pre-use notice. Ticking the acknowledgement enables the
+    /// primary button, which finishes onboarding and opens the home screen.
+    private static func finishNoticeStep(
+        _ app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        waitForStaticText(
+            app, "Four things to know before you start", timeout: 15,
+            file: file, line: line
+        )
+        tap(app, "I have read and understand these four points", file: file, line: line)
+        let cta = app.buttons["I understand — get started"]
+        waitForEnabled(
+            cta, label: "I understand — get started", timeout: 10,
+            file: file, line: line
+        )
+        cta.tap()
     }
 
     // MARK: - Mnemonic reading and confirmation (app-generated phrase)
