@@ -178,6 +178,14 @@
   .membership-actions > button { min-height: 48px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
   .primary { display: flex; align-items: center; justify-content: center; width: 100%; padding: 13px 16px; border: 0; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-size: calc(17px * var(--fs)); font-weight: 600; cursor: pointer; }
   .secondary { display: flex; align-items: center; justify-content: center; width: 100%; padding: 12px 16px; border-radius: 6px; border: 1px solid var(--border-control); background: transparent; color: var(--text); font-size: calc(17px * var(--fs)); font-weight: 400; cursor: pointer; }
+  /* 0.3.83: tonal switch button inside the change-plan card (does not alter shared .secondary) */
+  .secondary.membership-switch-btn { gap: 8px; border-color: var(--text-muted); background: var(--surface-2); color: var(--text); font-weight: 600; }
+  .membership-switch-icon { width: 20px; height: 20px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .membership-switch-label { min-width: 0; overflow-wrap: anywhere; }
+  @media (hover: hover) and (pointer: fine) { .secondary.membership-switch-btn:hover:not(:disabled) { border-color: var(--text); } }
+  .membership-page .membership-switch-btn:disabled { opacity: 1; background: transparent; border-color: var(--line); color: var(--text-muted); cursor: not-allowed; }
+  .membership-switch-btn.is-pressed { filter: brightness(0.92); }
+  .membership-switch-btn.is-focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
   .membership-auto-renew { margin: var(--mp-gap-in) 0 0; font-size: calc(12px * var(--fs)); line-height: 1.55; color: var(--text-muted); }
   .membership-note { margin: var(--mp-gap-in) 0 0; font-size: calc(14px * var(--fs)); line-height: 1.55; color: var(--text-muted); }
 
@@ -352,12 +360,12 @@
   <!-- ================= B · PLUS ================= -->
   <section class="section" id="sec-plus">
     <h2><span class="zh">B · Plus 生效态</span><span class="en">B · Plus active states</span></h2>
-    <p class="lede"><span class="zh">身份卡与当前订阅卡合并为一张 accent 淡底卡：PLUS · 会员已生效 + 自动续订 pill；「管理订阅」是唯一青色主按钮；变更方案降为描边次按钮并去掉重复胶囊；自动续订三态（开/关/未知）；点「管理订阅」可打开弹窗，点「变更规则」可展开全文。</span><span class="en">Identity and current-subscription cards merge into one accent-tinted card: PLUS · active + auto-renew pill; “Manage subscription” is the only teal primary; plan switching becomes an outlined secondary with no duplicate pill; three auto-renew states; “Manage subscription” opens the dialog and “Change rules” expands the full text.</span></p>
+    <p class="lede"><span class="zh">身份卡与当前订阅卡合并为一张 accent 淡底卡：PLUS · 会员已生效 + 自动续订 pill；「管理订阅」是唯一青色主按钮；变更方案的切换按钮为中性 tonal 次级按钮（实底 + 左侧切换图标，0.3.83，详 F 组）并去掉重复胶囊；自动续订三态（开/关/未知）；点「管理订阅」可打开弹窗，点「变更规则」可展开全文。</span><span class="en">Identity and current-subscription cards merge into one accent-tinted card: PLUS · active + auto-renew pill; “Manage subscription” is the only teal primary; the plan-switch button becomes a neutral tonal secondary (filled + leading switch icon, 0.3.83, see group F) with no duplicate pill; three auto-renew states; “Manage subscription” opens the dialog and “Change rules” expands the full text.</span></p>
     <div class="frames">
       <figure class="frame" data-state="plus-on" data-idx="b1">
         <figcaption><span class="tag signal">B1</span><span class="zh">Plus 生效 · 自动续订中</span><span class="en">Plus active · auto-renewing</span></figcaption>
         <div class="phone"><div class="screen"><div class="page"></div></div></div>
-        <p class="frame-note"><span class="zh">合并卡：<code>PLUS</code> 徽章 + 「会员已生效」+ 右上「● 自动续订中」pill；标题 26/700；分隔线后为方案行、有效期（本地化）、「到期后自动续订」；<strong>不显示「还剩 1 小时」</strong>；主按钮「管理订阅」；变更卡：无胶囊 + 一句降级规则 + 描边按钮「切换到季度订阅 · $105.99 / 3 个月」+「变更规则 ▾」。</span><span class="en">Merged card: <code>PLUS</code> badge + “Membership active” + top-right pill; 26/700 title; divider; plan line, localized valid-until, “Renews automatically on expiry” — <strong>no countdown</strong>; primary “Manage subscription”; change card: no pill, one downgrade rule, outlined switch button, collapsed rules.</span></p>
+        <p class="frame-note"><span class="zh">合并卡：<code>PLUS</code> 徽章 + 「会员已生效」+ 右上「● 自动续订中」pill；标题 26/700；分隔线后为方案行、有效期（本地化）、「到期后自动续订」；<strong>不显示「还剩 1 小时」</strong>；主按钮「管理订阅」；变更卡：无胶囊 + 一句降级规则 + tonal 切换按钮「切换到季度订阅 · $105.99 / 3 个月」（<code>--surface-2</code> 实底 + <code>--text-muted</code> 边 + 左侧切换图标 + 17/600，0.3.83）+「变更规则 ▾」。</span><span class="en">Merged card: <code>PLUS</code> badge + “Membership active” + top-right pill; 26/700 title; divider; plan line, localized valid-until, “Renews automatically on expiry” — <strong>no countdown</strong>; primary “Manage subscription”; change card: no pill, one downgrade rule, tonal switch button “Switch to Quarterly · $105.99 / 3 months” (<code>--surface-2</code> fill + <code>--text-muted</code> border + leading switch icon + 17/600, 0.3.83), collapsed rules.</span></p>
       </figure>
 
       <figure class="frame" data-state="plus-off" data-idx="b2">
@@ -437,7 +445,7 @@
       <figure class="frame" data-state="plus-off" data-idx="d3">
         <figcaption><span class="tag">D3</span><span class="zh">200% 字号 · Plus（已取消自动续订）</span><span class="en">200% text · Plus (auto-renew off)</span></figcaption>
         <div class="phone"><div class="screen fs-200"><div class="page"></div></div></div>
-        <p class="frame-note"><span class="zh">200%：合并卡 head 可换行（pill 换行到下一行）；分隔线后各行正常增长；变更卡按钮与规则可换行。</span><span class="en">At 200%: the card head wraps (pill drops to the next line); rows grow naturally; change-card button and rule wrap.</span></p>
+        <p class="frame-note"><span class="zh">200%：合并卡 head 可换行（pill 换行到下一行）；分隔线后各行正常增长；变更卡 tonal 切换按钮与规则可换行增高，图标 <code>flex: none</code> 不压字。</span><span class="en">At 200%: the card head wraps (pill drops to the next line); rows grow naturally; the change-card tonal switch button and rule wrap and grow, the icon (<code>flex: none</code>) never overlaps text.</span></p>
       </figure>
 
       <figure class="frame" data-state="free-expired" data-plan="annual" data-expanded="details" data-idx="d4">
@@ -454,6 +462,55 @@
     </div>
   </section>
 
+  <!-- ================= F · 0.3.83 SWITCH BUTTON ================= -->
+  <section class="section" id="sec-switch">
+    <h2><span class="zh">F · 0.3.83 变更方案切换按钮（tonal 可点 affordance）</span><span class="en">F · 0.3.83 change-plan switch button (tonal affordance)</span></h2>
+    <p class="lede"><span class="zh">用户 0.3.82 真机反馈：变更方案卡里的切换按钮像一段文字/输入框，不像按钮。改为 <code>.secondary.membership-switch-btn</code>：中性 tonal 实底 <code>--surface-2</code> + <code>1px solid var(--text-muted)</code> 边界（深浅两主题对底/对卡均 ≥3:1）+ 左侧 20px 双向切换图标 + 17/600 <code>--text</code>；<strong>无右侧 chevron</strong>（避免与下方「变更规则 ▾」折叠开关混淆）；不抢「管理订阅」主按钮；基础规则带 <code>.secondary</code> 前缀（特异性 0,2,0，避免被后加载的 <code>styles.css .secondary</code> 覆盖 <code>border-color</code>）；不改共享 <code>.secondary</code>、文案键与业务逻辑。F3–F7 为降级方向（F1–F7 浅色用工具栏 Light 切换，与 A–E 组同）。工具栏切 Dark/Light 可看深浅两套。</span><span class="en">User feedback from the 0.3.82 device build: the switch button in the change-plan card looked like plain text / an input, not a button. It becomes <code>.secondary.membership-switch-btn</code>: neutral tonal fill <code>--surface-2</code> + <code>1px solid var(--text-muted)</code> border (≥3:1 against both the fill and the card in dark and light) + a leading 20px two-way switch icon + 17/600 <code>--text</code>; <strong>no trailing chevron</strong> (it would read like the “Change rules ▾” disclosure below); it stays below the “Manage subscription” primary; the base rule carries the <code>.secondary</code> prefix (specificity 0,2,0, so the later-loaded <code>styles.css .secondary</code> cannot override its <code>border-color</code>); the shared <code>.secondary</code>, copy key and business logic are unchanged. F3–F7 show the downgrade direction (switch F1–F7 to light with the toolbar Light toggle, as in groups A–E). Use the toolbar Dark/Light toggle to compare themes.</span></p>
+    <div class="frames">
+      <figure class="frame" data-state="plus-on" data-idx="f1">
+        <figcaption><span class="tag signal">F1</span><span class="zh">降级方向 · 默认（年度 → 季度）</span><span class="en">Downgrade · default (Annual → Quarterly)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">默认态：<code>--surface-2</code> 实底 + <code>--text-muted</code> 1px 边 + <code>--text</code> 文字/图标（17/600）；左侧双向切换箭头 20px；右侧无 chevron；规则句「降级将在当前周期结束后生效。」；按钮文案「切换到季度订阅 · $105.99 / 3 个月」。文字/图标 浅 16.31:1 / 深 11.46:1；边界 浅 5.58 / 6.40、深 5.00 / 5.82。</span><span class="en">Default: <code>--surface-2</code> fill + <code>--text-muted</code> 1px border + <code>--text</code> label/icon (17/600); 20px leading two-way switch arrows; no trailing chevron; downgrade rule; label “Switch to Quarterly · $105.99 / 3 months”. Label/icon 16.31:1 light / 11.46:1 dark; border 5.58 / 6.40 light, 5.00 / 5.82 dark.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-on" data-current="quarterly" data-idx="f2">
+        <figcaption><span class="tag signal">F2</span><span class="zh">升级方向 · 默认（季度 → 年度）</span><span class="en">Upgrade · default (Quarterly → Annual)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">同一组件、同一图标；合并卡方案行「季度订阅 · 3 个月」，规则句「升级即时生效并按比例结算。」，按钮文案「切换到年度订阅 · $359.99 / 年」。</span><span class="en">Same component and icon; the merged card shows “Quarterly · 3 months”, the rule is the upgrade rule, and the label reads “Switch to Annual · $359.99 / year”.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-on" data-switch="pressed" data-idx="f3">
+        <figcaption><span class="tag">F3</span><span class="zh">按下态（pressed）</span><span class="en">Pressed</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">按下时沿用全局 <code>button:not(:disabled):active { filter: brightness(0.92) }</code>：<code>brightness</code> 同时压暗文字与底，整钮略变暗（原型以 <code>.is-pressed</code> 静态模拟）；文字/图标 浅 <strong>13.8:1</strong> / 深 <strong>10.1:1</strong>（实测 13.81 / 10.09–10.11）；松开恢复。</span><span class="en">Pressed relies on the global <code>button:not(:disabled):active { filter: brightness(0.92) }</code>: it darkens both label and fill (simulated statically with <code>.is-pressed</code>); label/icon <strong>13.8:1</strong> light / <strong>10.1:1</strong> dark (13.81 / 10.09–10.11); restores on release.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-on" data-switch="focus" data-idx="f4">
+        <figcaption><span class="tag">F4</span><span class="zh">键盘焦点（focus-visible）</span><span class="en">Keyboard focus (focus-visible)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">沿用全局 <code>button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px }</code>（原型以 <code>.is-focus</code> 静态模拟）；焦点环 浅 6.11（对卡）/ 5.32（对底）、深 11.28 / 8.71；Enter/Space 触发；触屏不显示焦点环。</span><span class="en">Uses the global <code>button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px }</code> (simulated with <code>.is-focus</code>); ring 6.11 (on card) / 5.32 (on fill) light, 11.28 / 8.71 dark; Enter/Space activates; no ring on touch.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-on" data-switch="disabled" data-idx="f5">
+        <figcaption><span class="tag warn">F5</span><span class="zh">禁用态（离线 / 不可购买 / store.purchaseBlocked）</span><span class="en">Disabled (offline / not purchasable / store.purchaseBlocked)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh"><code>.membership-page .membership-switch-btn:disabled { opacity: 1; background: transparent; border-color: var(--line); color: var(--text-muted); cursor: not-allowed; }</code>：去掉实底回归卡底、文字/图标 muted、边框退为装饰线；仍可读（浅 6.40:1 / 深 5.82:1）、明显不可点；管理订阅主按钮在同样条件下由既有逻辑禁用。</span><span class="en">Disabled drops the fill (back to the card), mutes label/icon and fades the border to the decorative line; still readable (6.40:1 light / 5.82:1 dark) and clearly inactive. The primary “Manage subscription” is disabled by the existing logic under the same conditions.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-on" data-idx="f6">
+        <figcaption><span class="tag">F6</span><span class="zh">200% 字号 · 降级方向</span><span class="en">200% text · downgrade</span></figcaption>
+        <div class="phone"><div class="screen fs-200"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">200%：按钮文案折行、按钮增高；图标 <code>flex: none</code> 垂直居中不压缩不压字；无横向溢出。</span><span class="en">At 200%: the label wraps and the button grows; the icon (<code>flex: none</code>) stays centred, never shrinks or overlaps; no horizontal overflow.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-on" data-idx="f7">
+        <figcaption><span class="tag">F7</span><span class="zh">320px 宽 · 降级方向</span><span class="en">320px · downgrade</span></figcaption>
+        <div class="phone narrow"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">320 宽：卡片与按钮不横向溢出；按钮保持全宽、≥48 高；图标与文案不重叠；「管理订阅」仍为唯一青色主按钮。</span><span class="en">At 320px: nothing overflows; the button stays full-width and ≥48px tall; icon and label never overlap; “Manage subscription” remains the only teal primary.</span></p>
+      </figure>
+    </div>
+  </section>
+
   <!-- ================= E · SPEC ================= -->
   <section class="section" id="sec-spec">
     <h2><span class="zh">E · 规格摘要与对比度实测</span><span class="en">E · Spec summary &amp; measured contrast</span></h2>
@@ -462,7 +519,7 @@
         <h3><span class="zh">色彩语义</span><span class="en">Color semantics</span></h3>
         <ul>
           <li><span class="zh"><strong>accent</strong>：主按钮、选中方案卡（描边 + <code>--accent-dim</code> + radio）、推荐标签、PLUS 徽章 / 会员已生效 / 自动续订中 pill、折叠开关与链接。</span><span class="en"><strong>accent</strong>: primary button, selected plan (ring + <code>--accent-dim</code> + radio), recommended tag, PLUS badge / active / auto-renew pill, disclosure &amp; links.</span></li>
-          <li><span class="zh"><strong>中性</strong>：状态条（<code>--surface-2</code>）、未选方案、说明与脚注。</span><span class="en"><strong>Neutral</strong>: status strip (<code>--surface-2</code>), unselected plans, notes.</span></li>
+          <li><span class="zh"><strong>中性</strong>：状态条（<code>--surface-2</code>）、未选方案、说明与脚注、变更方案 tonal 切换按钮（<code>--surface-2</code> 底 + <code>--text-muted</code> 边 + <code>--text</code> 字/图标，0.3.83）。</span><span class="en"><strong>Neutral</strong>: status strip (<code>--surface-2</code>), unselected plans, notes, and the tonal change-plan switch button (<code>--surface-2</code> fill + <code>--text-muted</code> border + <code>--text</code> label/icon, 0.3.83).</span></li>
           <li><span class="zh"><strong>warn</strong>：仅自动续订已关闭 pill / 剩余时长警示 / 冲突 alert 描边。</span><span class="en"><strong>warn</strong>: only auto-renew-off pill / remaining-time warning / conflict alert border.</span></li>
           <li><span class="zh">不新增金色令牌；不新增 <code>styles.css</code> 主题令牌。</span><span class="en">No gold token; no new <code>styles.css</code> theme tokens.</span></li>
         </ul>
@@ -506,6 +563,14 @@
           <li><span class="zh">320px 下卡片/按钮/折叠正文均不横向溢出；触控热区不缩小。</span><span class="en">Nothing overflows at 320px; tap targets never shrink.</span></li>
         </ul>
       </div>
+      <div class="spec-card">
+        <h3><span class="zh">变更方案切换按钮（0.3.83）</span><span class="en">Change-plan switch button (0.3.83)</span></h3>
+        <ul>
+          <li><span class="zh"><code>.secondary.membership-switch-btn</code>：底 <code>--surface-2</code>、边 <code>1px solid var(--text-muted)</code>、字/图标 <code>--text</code> 17/600、左侧 20px 双向切换图标（<code>aria-hidden</code>，<code>currentColor</code>）、<strong>无右 chevron</strong>；全宽 ≥48px、<code>gap: 8px</code>、6px 圆角。</span><span class="en"><code>.secondary.membership-switch-btn</code>: <code>--surface-2</code> fill, <code>1px solid var(--text-muted)</code> border, <code>--text</code> 17/600 label/icon, 20px leading two-way switch icon (<code>aria-hidden</code>, <code>currentColor</code>), <strong>no trailing chevron</strong>; full width ≥48px, <code>gap: 8px</code>, 6px radius.</span></li>
+          <li><span class="zh">状态：hover 仅桌面 → 边 <code>--text</code>；pressed → 全局 <code>brightness(0.92)</code>；focus-visible → 全局 2px <code>--focus-ring</code> offset 2px；disabled → 透明底 + <code>--line</code> 边 + <code>--text-muted</code> 字/图标、<code>opacity: 1</code>（<code>.membership-page .membership-switch-btn:disabled</code>）。</span><span class="en">States: hover (fine pointers only) → border <code>--text</code>; pressed → global <code>brightness(0.92)</code>; focus-visible → global 2px <code>--focus-ring</code> offset 2px; disabled → transparent fill + <code>--line</code> border + <code>--text-muted</code> label/icon, <code>opacity: 1</code> (<code>.membership-page .membership-switch-btn:disabled</code>).</span></li>
+          <li><span class="zh">层级：中性 tonal，每屏仍只有「管理订阅」一个 accent 实底主按钮；不改共享 <code>.secondary</code>、文案键 <code>switchToPlanWithPrice</code> 与业务逻辑；降级/升级同组件同图标。</span><span class="en">Hierarchy: neutral tonal; “Manage subscription” stays the only accent primary; shared <code>.secondary</code>, the <code>switchToPlanWithPrice</code> key and business logic are unchanged; downgrade and upgrade share the same component and icon.</span></li>
+        </ul>
+      </div>
     </div>
 
     <h3 style="margin:26px 0 4px;font-size:15px"><span class="zh">对比度实测（WCAG 2.x；深色半透明令牌按与 #0b1220 合成计）</span><span class="en">Measured contrast (WCAG 2.x; dark translucent tokens composited over #0b1220)</span></h3>
@@ -526,13 +591,19 @@
         <tr><td>Dark</td><td><span class="swatch" style="background:#5eead4"></span>--accent-ink #5eead4</td><td>#0b1220 / #173039</td><td class="num">12.66 / 9.35</td><td><span class="zh">推荐、会员已生效、开关、链接</span><span class="en">Recommended, active, toggle, links</span></td></tr>
         <tr><td>Dark</td><td><span class="swatch" style="background:#0b1220"></span>--on-accent #0b1220</td><td>--accent #5eead4</td><td class="num">12.66:1</td><td><span class="zh">主按钮</span><span class="en">Primary button</span></td></tr>
         <tr><td>Dark</td><td><span class="swatch" style="background:#e8b86d"></span>--warn-ink #e8b86d</td><td>#0b1220 / warn-dim #2a292b</td><td class="num">10.26 / 7.93</td><td><span class="zh">剩余时长 / 自动续订关闭 pill</span><span class="en">Remaining / auto-renew-off pill</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#0B1220"></span>--text #0B1220（切换按钮）</td><td>--surface-2 #E9F1EF</td><td class="num">16.31:1</td><td><span class="zh">切换按钮文字/图标（0.3.83）</span><span class="en">Switch button label/icon (0.3.83)</span></td></tr>
+        <tr><td>Dark</td><td><span class="swatch" style="background:#e9f4f2"></span>--text #e9f4f2（切换按钮）</td><td>合成 #2b323f（surface-2 叠 surface 卡）</td><td class="num">11.46:1</td><td><span class="zh">切换按钮文字/图标（0.3.83）</span><span class="en">Switch button label/icon (0.3.83)</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#52616B"></span>边框 --text-muted #52616B</td><td>按钮底 #E9F1EF / 卡底 #FFFFFF</td><td class="num">5.58 / 6.40</td><td><span class="zh">切换按钮边界（0.3.83）</span><span class="en">Switch button border (0.3.83)</span></td></tr>
+        <tr><td>Dark</td><td><span class="swatch" style="background:#99a3a7"></span>边框 --text-muted .58 合成</td><td>按钮底 #2b323f / 卡底 #171e2c</td><td class="num">5.00 / 5.82</td><td><span class="zh">切换按钮边界（0.3.83）</span><span class="en">Switch button border (0.3.83)</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#52616B"></span>禁用文字/图标 --text-muted</td><td>卡底 #FFFFFF</td><td class="num">6.40:1</td><td><span class="zh">切换按钮禁用态（0.3.83）</span><span class="en">Switch button disabled (0.3.83)</span></td></tr>
+        <tr><td>Dark</td><td><span class="swatch" style="background:#919a9f"></span>禁用文字/图标 --text-muted .58 合成</td><td>卡底 #171e2c</td><td class="num">5.82:1</td><td><span class="zh">切换按钮禁用态（0.3.83）</span><span class="en">Switch button disabled (0.3.83)</span></td></tr>
       </tbody>
     </table>
-    <p class="frame-note"><span class="zh">所有承载文字的配对均 ≥ 4.5:1（最低 5.02:1）。非文字：<code>--border-control</code> #7A8791 on #FFFFFF = 3.68:1（次按钮描边）；选中卡描边 <code>--accent-ink</code> 白底 6.11:1 / 深底 12.66:1。</span><span class="en">Every text pair is ≥ 4.5:1 (lowest 5.02:1). Non-text: secondary button border 3.68:1; selected-card accent ring 6.11:1 on light / 12.66:1 on dark.</span></p>
+    <p class="frame-note"><span class="zh">所有承载文字的配对均 ≥ 4.5:1（最低 5.02:1）。非文字：<code>--border-control</code> #7A8791 on #FFFFFF = 3.68:1（次按钮描边）；选中卡描边 <code>--accent-ink</code> 白底 6.11:1 / 深底 12.66:1。<strong>0.3.83 切换按钮边界</strong>用 <code>--text-muted</code>：浅 5.58（对底）/ 6.40（对卡）、深 5.00 / 5.82，均 ≥3:1；不用 <code>--border-control</code>（深色值 = <code>--line-strong</code> 24%，对 tonal 底仅 1.60:1、对卡 2.08:1）与 <code>--line-strong</code>（浅色 1.49 / 1.71）；hover 边 <code>--text</code> 16.31 / 11.46；按下文字 13.8 / 10.1（brightness 同时压暗文字与底）；焦点环 浅 6.11 / 5.32、深 11.28 / 8.71。深色半透明令牌按 8-bit 取整合成；若按浮点不取整合成，深色数值为 文字 11.38、焦点环 11.24 / 8.64、边界 4.96 / 5.82（差 ≤0.08，均达标）。</span><span class="en">Every text pair is ≥ 4.5:1 (lowest 5.02:1). Non-text: secondary button border 3.68:1; selected-card accent ring 6.11:1 on light / 12.66:1 on dark. <strong>0.3.83 switch-button border</strong> uses <code>--text-muted</code>: 5.58 (fill) / 6.40 (card) light, 5.00 / 5.82 dark, all ≥3:1; not <code>--border-control</code> (dark = <code>--line-strong</code> 24%, only 1.60:1 on the tonal fill and 2.08:1 on the card) nor <code>--line-strong</code> (1.49 / 1.71 light); hover border <code>--text</code> 16.31 / 11.46; pressed label 13.8 / 10.1 (brightness darkens both label and fill); focus ring 6.11 / 5.32 light, 11.28 / 8.71 dark. Dark translucent tokens are composited with 8-bit rounding; unrounded float compositing gives label 11.38, ring 11.24 / 8.64, border 4.96 / 5.82 (difference ≤0.08, all above threshold).</span></p>
   </section>
 
   <footer class="page-foot">
-    <p><span class="zh">原型说明：单文件自包含；价格 <code>$105.99</code> / <code>$359.99</code> 为仓库 <code>client/ios/src-tauri/gen/apple/Keel.storekit</code> 当前 <code>displayPrice</code> 占位（截图中的 <code>$149.99</code>/<code>$499.99</code> 为沙盒值），实现必须读取 StoreKit 返回值。日期为示例本地格式。地址/账号/时间为演示内容，无真实用户数据。本轮只写 <code>docs/design/</code>，未改代码、未 commit/push。</span><span class="en">Prototype note: single self-contained file; <code>$105.99</code> / <code>$359.99</code> are placeholders for the current <code>displayPrice</code> values in <code>client/ios/src-tauri/gen/apple/Keel.storekit</code> (the screenshots’ <code>$149.99</code>/<code>$499.99</code> are sandbox values); production must read StoreKit. Dates are sample local formats. No real user data. This round only writes <code>docs/design/</code>; no code changes, no commit/push.</span></p>
+    <p><span class="zh">原型说明：单文件自包含；价格 <code>$105.99</code> / <code>$359.99</code> 为仓库 <code>client/ios/src-tauri/gen/apple/Keel.storekit</code> 当前 <code>displayPrice</code> 占位（截图中的 <code>$149.99</code>/<code>$499.99</code> 为沙盒值），实现必须读取 StoreKit 返回值。日期为示例本地格式。地址/账号/时间为演示内容，无真实用户数据。本轮只写 <code>docs/design/</code>，未改代码、未 commit/push。<strong>2027-01-02 0.3.83 修订</strong>：变更方案卡切换按钮改为 tonal 实底 + 左侧切换图标（F 组 f1–f7、对比度行、规格卡）。</span><span class="en">Prototype note: single self-contained file; <code>$105.99</code> / <code>$359.99</code> are placeholders for the current <code>displayPrice</code> values in <code>client/ios/src-tauri/gen/apple/Keel.storekit</code> (the screenshots’ <code>$149.99</code>/<code>$499.99</code> are sandbox values); production must read StoreKit. Dates are sample local formats. No real user data. This round only writes <code>docs/design/</code>; no code changes, no commit/push. <strong>2027-01-02 0.3.83 revision</strong>: the change-plan switch button becomes a tonal filled button with a leading switch icon (group F frames f1–f7, contrast rows, spec card).</span></p>
   </footer>
 </main>
 
@@ -541,6 +612,7 @@
   "use strict";
 
   var P = { annual: "$359.99", quarterly: "$105.99" };
+  var SWITCH_ICON = '<svg class="membership-switch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h11m0 0-3.2-3.2M18 7l-3.2 3.2M17 17H6m0 0 3.2-3.2M6 17l3.2 3.2"/></svg>';
 
   function T(zh, en) {
     return '<span class="zh">' + zh + '</span><span class="en">' + en + '</span>';
@@ -582,6 +654,7 @@
     remaining1h: function () { return T("还剩 1 小时", "1 hr left"); },
     renewUnknown: function () { return T("续订与取消由 App Store 管理。", "Renewal and cancellation are managed by the App Store."); },
     currentPlanAnnual: function () { return T("年度订阅 · 12 个月", "Annual · 12 months"); },
+    currentPlanQuarterly: function () { return T("季度订阅 · 3 个月", "Quarterly · 3 months"); },
     until: function () { return T("有效期至 2027年1月2日 11:38", "Valid until Jan 2, 2027, 11:38 AM"); },
     manageSubscription: function () { return T("管理订阅", "Manage subscription"); },
     changePlan: function () { return T("变更方案", "Change plan"); },
@@ -718,6 +791,8 @@
 
   function plusBody(opts) {
     var renew = opts.renew || 'on';
+    var currentQuarterly = opts.currentPlan === 'quarterly';
+    var switchState = opts.switchState || 'default';
     var pill = '';
     var renewLine = '';
     if (renew === 'on') {
@@ -740,7 +815,7 @@
       '<h2 class="membership-account-title" id="mp-account-' + opts.idx + '">' + S.plusTitle() + '</h2>' +
       '<p class="membership-benefit" style="margin-top:0">' + S.benefit() + '</p>' +
       '<div class="membership-account-detail">' +
-      '<span class="membership-plan-line">' + S.currentPlanAnnual() + '</span>' +
+      '<span class="membership-plan-line">' + (currentQuarterly ? S.currentPlanQuarterly() : S.currentPlanAnnual()) + '</span>' +
       '<span class="membership-until">' + S.until() + '</span>' +
       '<span class="membership-renew-line">' + renewLine + '</span>' +
       '</div>' +
@@ -756,10 +831,13 @@
         '<p class="change-hint">' + S.pendingHint() + '</p>' +
         '</section>';
     } else if (!opts.readonly) {
+      var upgrading = currentQuarterly;
+      var switchCls = 'secondary membership-switch-btn' + (switchState === 'pressed' ? ' is-pressed' : '') + (switchState === 'focus' ? ' is-focus' : '');
       body += '<section class="membership-change-card" aria-labelledby="mp-change-' + opts.idx + '">' +
         '<h3 class="membership-section-title" id="mp-change-' + opts.idx + '">' + S.changePlan() + '</h3>' +
-        '<p class="membership-change-rule">' + S.ruleDowngrade() + '</p>' +
-        '<div class="membership-actions"><button class="secondary" type="button">' + S.switchQuarterly() + '</button></div>' +
+        '<p class="membership-change-rule">' + (upgrading ? S.ruleUpgrade() : S.ruleDowngrade()) + '</p>' +
+        '<div class="membership-actions"><button class="' + switchCls + '" type="button"' + (switchState === 'disabled' ? ' disabled' : '') + '>' +
+        SWITCH_ICON + '<span class="membership-switch-label">' + (upgrading ? S.switchAnnual() : S.switchQuarterly()) + '</span></button></div>' +
         disclosure(opts.idx, 'rules', opts.rulesExpanded, S.rulesToggle, S.rulesFull) +
         '</section>';
     }
@@ -853,7 +931,7 @@
     } else if (state === 'free-offline') {
       body = freeBody({ idx: idx, plan: plan, offline: true, detailsExpanded: detailsExpanded });
     } else if (state === 'plus-on') {
-      body = plusBody({ idx: idx, renew: 'on', rulesExpanded: rulesExpanded, detailsExpanded: detailsExpanded });
+      body = plusBody({ idx: idx, renew: 'on', rulesExpanded: rulesExpanded, detailsExpanded: detailsExpanded, currentPlan: frame.dataset.current === 'quarterly' ? 'quarterly' : 'annual', switchState: frame.dataset.switch || 'default' });
     } else if (state === 'plus-off') {
       body = plusBody({ idx: idx, renew: 'off', rulesExpanded: rulesExpanded, detailsExpanded: detailsExpanded });
     } else if (state === 'plus-unknown') {

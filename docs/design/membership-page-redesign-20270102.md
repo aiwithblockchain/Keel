@@ -1,9 +1,9 @@
 # 会员（升级 Plus）页 · 重设计规格（2027-01-02 定稿）
 
-- 状态：**设计定稿**（Steven 只读评审后按总架构师 2027-01-02 裁决出稿；本轮只写 `docs/design/`，不改代码、不 commit、不 push）
-- 评审依据：`_meta`/截图评审结论（2027-01-02 报告）+ 总架构师裁决（P0 + P1 + 指定 P2 全做）
-- 原型：`docs/design/membership-page-redesign-20270102.html`（单文件，两状态、浅/深色、zh/en、200% 字号、折叠展开、Plus 三态、加载/错误/冲突态）
-- 源码基线：HEAD `c726047`（0.3.80）；`packages/ui/src/MembershipPage.tsx`（1181 行）、`membership.css`（644 行）、`membershipI18n.ts`（826 行）、`styles.css`、`SettingsScreen.tsx`、`AccountPage.tsx`、`MembershipPaywall.tsx`
+- 状态：**设计定稿**（Steven 只读评审后按总架构师 2027-01-02 裁决出稿；本轮只写 `docs/design/`，不改代码、不 commit、不 push）；**2027-01-02 修订（0.3.83，用户真机反馈）**：会员页 PLUS 生效态「变更方案」卡的切换按钮改为 tonal 实底 + 左侧切换图标 + 17/600（`.secondary.membership-switch-btn`），补 pressed / focus-visible / disabled 态与对比度实测，新增 §6.1.1 与 §14「0.3.83 验收要点」；文案键 `switchToPlanWithPrice` 与业务逻辑不变。
+- 评审依据：`_meta`/截图评审结论（2027-01-02 报告）+ 总架构师裁决（P0 + P1 + 指定 P2 全做）；0.3.83 修订依据：主 PM 转用户 0.3.82 真机反馈「『变更方案』卡片里的『切换到季度订阅 · $149.99 / 3 个月』按钮看起来像一段文字描述/输入框，不像可以点击的按钮」。
+- 原型：`docs/design/membership-page-redesign-20270102.html`（单文件，两状态、浅/深色、zh/en、200% 字号、折叠展开、Plus 三态、加载/错误/冲突态；0.3.83 新增 F 组切换按钮状态帧）
+- 源码基线：初稿基于 HEAD `c726047`（0.3.80）；重设计实现落码 `8a88665`（0.3.82，`packages/ui/src/MembershipPage.tsx`、`membership.css`、`membershipI18n.ts`、`styles.css`、`SettingsScreen.tsx`、`AccountPage.tsx`、`MembershipPaywall.tsx`）；0.3.83 修订针对 `8a88665` 中 `MembershipPage.tsx:1095-1110`（变更卡切换按钮）与 `membership.css:473-534`（`.membership-change-card`）
 - 截图对象：图 1 免费/已到期态（`.../images/4.webp`）、图 2 Plus 生效态（`.../images/5.webp`）
 
 ---
@@ -19,6 +19,7 @@
 | 5 | PLUS 态：「管理订阅」升青色主按钮；「切换方案」降描边次按钮并去重复胶囊；自动续订开启时不显示「还剩 1 小时」 | §5.3、§6.3、§6.4 |
 | 6 | 布局：统一骨架两状态；PLUS 身份卡与当前订阅卡合并；间距三档、字号五档；方案卡三层 + radio 指示 | §4、§5 |
 | 7 | 不改业务规则；价格仍取 StoreKit `displayPrice`；iOS 可购买 FREE 页无恢复购买入口（0.3.79 既定）不动；不改共享构建清单；不 commit/push | §9、§13 |
+| 8 | **0.3.83 用户反馈**：「变更方案」卡的切换按钮看起来像文字/输入框，不像按钮 | §6.1.1：`.secondary.membership-switch-btn` tonal 实底 `--surface-2` + `1px solid var(--text-muted)` 边界（深浅均 ≥3:1）+ 左侧 20px 切换图标 + 17/600 `--text`；**无右侧 chevron**（避免与下方「变更规则 ▾」折叠开关混淆）；pressed / focus-visible / disabled 态；不抢主按钮（每屏仍只有「管理订阅」一个 accent 实底）；不改共享 `.secondary`、文案键与业务逻辑；§14 验收要点 |
 
 > **品牌文档冲突（仅记录，不在本稿改）**：`docs/design/brand.md:34,43,98` 将 Brass 定为“会员/付费场景的受限辅助色”。本次按总架构师裁决改用品牌 accent 系（Signal Teal / Deep Teal）表达选中/推荐/生效，`--warn-*`（浅色 #8A5A0B / 深色 #E8B86D）只留真正警示；建议后续由文档维护方同步 `brand.md` 的该句，避免实现与品牌文档打架。
 
@@ -41,12 +42,12 @@
 |---|---|---|---|---|
 | 页面/手机背景 | `--bg` | `#0b1220` | `#FFFFFF` | `.screen` / 页面底 |
 | 卡片底（中性） | `--surface` | `rgba(233,244,242,0.055)` | `#FFFFFF` | 方案卡（未选）、变更方案卡、管理弹窗 |
-| 次级表面 | `--surface-2` | `rgba(233,244,242,0.095)` | `#E9F1EF` | **FREE 状态条**底；禁用主按钮底（`.primary.disabled`） |
+| 次级表面 | `--surface-2` | `rgba(233,244,242,0.095)` | `#E9F1EF` | **FREE 状态条**底；禁用主按钮底（`.primary.disabled`）；**PLUS 变更方案切换按钮底**（0.3.83，叠在 `--surface` 卡上） |
 | 分隔线 | `--line` | `rgba(233,244,242,0.13)` | `rgba(11,18,32,0.12)` | 卡片描边（未选）、行分隔 |
 | 强分隔线 | `--line-strong` | `rgba(233,244,242,0.24)` | `rgba(11,18,32,0.24)` | 中性徽章描边、notice 描边、radio 未选描边 |
 | 主文字 | `--text` | `#e9f4f2` | `#0B1220` | 标题、方案名、价格、按钮文字（`.secondary`） |
 | 正文 | `--text-body` | `rgba(233,244,242,0.84)` | `#1F2A33` | 权益句、有效期行、变更规则句、状态条状态文字 |
-| 辅助文字 | `--text-muted` | `rgba(233,244,242,0.58)` | `#52616B` | 方案副行、脚注、折叠正文、未选 radio 说明 |
+| 辅助文字 | `--text-muted` | `rgba(233,244,242,0.58)` | `#52616B` | 方案副行、脚注、折叠正文、未选 radio 说明；**PLUS 变更方案切换按钮描边**（0.3.83：深浅两主题对 tonal 底与卡底均 ≥3:1，见 §10） |
 | 极弱文字 | `--text-faint` | `rgba(233,244,242,0.4)` | `#5F6E78` | 仅装饰/极次要（本页不用于承载信息的文字） |
 | 强调（实底） | `--accent` / `--on-accent` | `#5eead4` / `#0b1220` | `#5EEAD4` / `#0B1220` | 主按钮 `.primary` |
 | 强调文字/描边 | `--accent-ink` | `#5eead4` | `#0B6E66` | 选中卡描边/radio 圆点、推荐标签文字、Plus 徽章文字、“会员已生效”、自动续订中 pill 文字、折叠开关文字、页脚链接 |
@@ -55,7 +56,7 @@
 | 强调边（强） | `--accent-border-strong` | `rgba(94,234,212,0.42)` | `rgba(11,110,102,0.5)` | Plus 合并卡描边、推荐标签描边、自动续订中 pill 描边 |
 | 警示文字 | `--warn-ink` | `#e8b86d` | `#8A5A0B` | **仅**：自动续订已关闭 pill 文字/描边、剩余时长警示、归属冲突卡描边 |
 | 警示淡底 | `--warn-dim` | `rgba(232,184,109,0.14)` | `#F7EBD6` | **仅**：自动续订已关闭 pill 底 |
-| 控件描边 | `--border-control` | `var(--line-strong)` | `#7A8791` | 次按钮 `.secondary` 描边 |
+| 控件描边 | `--border-control` | `var(--line-strong)` | `#7A8791` | 次按钮 `.secondary` 描边（**不用于切换按钮**：深色为 `--line-strong` 24%，对 tonal 底仅 1.60:1、对卡 2.08:1，不满足 ≥3:1） |
 | 焦点环 | `--focus-ring` | `#5eead4` | `#0B6E66` | `:focus-visible` 2px，offset 2px |
 | 弹窗遮罩/底 | `--scrim-dialog` / `--dialog-bg` | `rgba(11,18,32,0.76)` / `#0b1220` | `rgba(11,18,32,0.32)` / `#FFFFFF` | 管理订阅弹窗 |
 | 危险 | `--danger-ink` / `--danger-bg` / `--danger-border` | `#f87171` / `rgba(248,113,113,0.12)` / `rgba(248,113,113,0.35)` | `#B42318` / `#FDECEA` / `rgba(180,35,24,0.35)` | 仅错误提示（role=alert）；本页错误提示沿用中性 `.membership-notice`（见 §5.4） |
@@ -192,7 +193,7 @@ settings-head（宿主：‹ 返回 + 居中「会员 / Membership」；原生�
    - `.membership-change-rule`（14/400 `--text-body`）：按方向一句——
      - 当前年度 → 目标季度（降级）：`降级将在当前周期结束后生效。 / Downgrades take effect at the end of the current period.`
      - 当前季度 → 目标年度（升级）：`升级即时生效并按比例结算。 / Upgrades take effect immediately with proration.`
-   - `<button class="secondary" disabled={…}>`（min-height 48，全宽，描边次按钮）：`切换到季度订阅 · $105.99 / 3 个月` / `Switch to Quarterly · $105.99 / 3 months`（价格+周期来自 StoreKit；`switchToPlanWithPrice`）
+   - `<button class="secondary membership-switch-btn" disabled={…}>`（min-height 48，全宽；**tonal 实底 `--surface-2` + `1px solid var(--text-muted)` 边界 + 17/600 `--text` + 左侧 20px 切换图标**，见 §6.1.1）：`切换到季度订阅 · $105.99 / 3 个月` / `Switch to Quarterly · $105.99 / 3 months`（价格+周期来自 StoreKit；`switchToPlanWithPrice` 不变）。**0.3.83 修订**：不再以透明描边的 `.secondary` 原样呈现——实底 + 图标 + 600 字重明确可点 affordance，仍为中性 tonal、不抢上方「管理订阅」主按钮。
    - `.membership-disclosure`：`变更规则 ▾`（12/600 `--accent-ink`，min-height 44）→ 展开完整 `switchRules`（改写去掉 ASC，见 §7）。
    - 显示条件沿用现逻辑（`currentPlan && otherPlan && planPrice(otherPlan) && !serverHasPending && !operation && !crossChannelReadOnly`）。
 3. **待生效降级卡**（`pendingTarget`，替换变更方案卡，`.membership-change-card` 同底）：
@@ -225,7 +226,7 @@ settings-head（宿主：‹ 返回 + 居中「会员 / Membership」；原生�
 |---|---|---|
 | FREE 可购买 | `订阅年度方案 · $359.99 / 年`（或季度）→ `controller.purchase(plan)`；`!purchaseReady` 禁用 | 无（页脚链接/折叠开关为文字级） |
 | FREE 不可购买（iOS） | 同上但禁用；下方 `此版本暂不支持购买。` | 无 |
-| PLUS 可管理（managed） | `管理订阅` → 打开管理弹窗 | `切换到季度订阅 · $105.99 / 3 个月` → `controller.purchase(otherPlan)` |
+| PLUS 可管理（managed） | `管理订阅` → 打开管理弹窗 | `切换到季度订阅 · $105.99 / 3 个月`（tonal `.secondary.membership-switch-btn`，见 §6.1.1）→ `controller.purchase(otherPlan)` |
 | PLUS 跨端只读 | 无 | 无（无变更卡） |
 | 待生效 | 无 | 无 |
 | 冲突/阻断 | `在 App Store 中管理订阅`（或 `重新检查` 为 primary，依 `conflictPrimaryRecheck`） | 另一动作（`secondary`） |
@@ -234,6 +235,37 @@ settings-head（宿主：‹ 返回 + 居中「会员 / Membership」；原生�
 - 点击热区：主/次按钮全宽、min-height 48px；折叠开关 min-height 44px；页脚链接 ≥44×44（Android 48）。
 - 按压态：沿用全局 `button:not(:disabled):active { filter: brightness(0.92) }`；hover 仅 `(hover: hover) and (pointer: fine)`。
 - 禁用态：原生 `disabled`（全局 opacity .45、`cursor: not-allowed`）；`aria-disabled` 同步可选（原生 disabled 已足够，沿用现状）。
+
+#### 6.1.1 变更方案切换按钮（0.3.83 修订）
+
+**问题**：PLUS 生效态「变更方案」卡里的切换按钮原为共享 `.secondary` 原样外观（透明底 + 1px 描边 + 17px 常规字重、无图标），在 `--surface` 卡内看起来像一段文字说明/输入框，用户反馈「不像可以点击的按钮」。
+
+**目标**：在不改共享 `.secondary`、不改文案键 `switchToPlanWithPrice` 与业务逻辑、不抢上方「管理订阅」青色主按钮的前提下，让切换按钮一眼是「可点的次级按钮」。
+
+| 项 | 规格 |
+|---|---|
+| 类 | `<button class="secondary membership-switch-btn" type="button">`（保留 `.secondary` 提供全宽/6px 圆角/17px/居中布局；**覆盖规则一律写 `.secondary.membership-switch-btn`（特异性 0,2,0）**，不得只写 `.membership-switch-btn`——`styles.css:900` 的 `.secondary { border: 1px solid var(--border-control) }` 与单类同特异性，且生产加载顺序 `membership.css` 先、`styles.css` 后，同特异性后到者胜会使 `border-color` 回落 `--border-control`（深色 = `--line-strong` 24%，对 tonal 底约 2.04:1、对卡 1.61–2.09:1，不达标）；`.membership-switch-btn` 为 `membership.css` 内作用域覆盖，**不改 `styles.css` 共享 `.secondary`**） |
+| 结构 | 左侧 `<svg class="membership-switch-icon" viewBox="0 0 24 24" aria-hidden="true">`（20×20 双向切换箭头：上行右箭头 + 下行左箭头；`fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto`）+ `<span class="membership-switch-label">{t.switchToPlanWithPrice(…)}</span>`（`min-width: 0; overflow-wrap: anywhere`）；**无右侧 chevron**——同一张卡下方已有「变更规则 ▾」折叠开关，右侧 chevron 会被误读为展开/进入下一页；切换语义只由左侧双向箭头表达 |
+| 底 | `background: var(--surface-2)`（tonal 中性实底：深色叠在 `--surface` 卡上合成 `#2b323f`；浅色 `#E9F1EF`） |
+| 边 | `1px solid var(--text-muted)`（深浅两主题对按钮底与卡底均 ≥3:1，见 §10；不用 `--border-control`：其深色值 = `--line-strong` 24%，对 tonal 底仅 1.60:1） |
+| 字/图标 | `color: var(--text)`；`font-weight: 600`（与 `.primary` 同字重，区别于正文 400）；图标 `currentColor` 随文字 |
+| 尺寸 | 全宽、`min-height: 48px`（`.membership-actions > button` 既有）、`padding: 12px 16px`（`.secondary` 既有）、`gap: 8px`、`border-radius: 6px`、`line-height: 1.25`、`white-space: normal; overflow-wrap: anywhere`（200% / 320px 可换行增高，图标 `flex: none` 不压字） |
+| 层级 | 中性 tonal（无 accent 底/无 accent 字/无 accent 边）；每屏仍只有「管理订阅」一个 `--accent` 实底主按钮；与下方 `--accent-ink` 文字级「变更规则 ▾」层级清楚 |
+| 两方向 | 年→季（降级）与季→年（升级）同一组件、同一图标，仅文案与规则句按方向变化：`切换到季度订阅 · {price} / 3 个月` / `切换到年度订阅 · {price} / 年`（en `Switch to Quarterly · {price} / 3 months` / `Switch to Annual · {price} / year`） |
+
+**状态**：
+
+| 状态 | 触发 | 表现 | 对比（实测，见 §10） |
+|---|---|---|---|
+| 默认 | — | `--surface-2` 底 + `--text-muted` 1px 边 + `--text` 文字/图标（600） | 文字/图标 浅 16.31:1 / 深 11.46:1；边界 浅 5.58（对底）/ 6.40（对卡）、深 5.00 / 5.82 |
+| Hover（仅桌面 `(hover: hover) and (pointer: fine)`） | 指针悬停 | `border-color: var(--text)`（边界由 muted 提到主文字；底不变、不加 accent） | 边界 浅 16.31:1 / 深 11.46:1 |
+| Pressed（按下） | 手指/鼠标按住 | 沿用全局 `button:not(:disabled):active { filter: brightness(0.92) }`：整钮略变暗（浅色底 `#E9F1EF` → 约 `#D6DEDC`；深色 `#2b323f` → 约 `#282e3a`）；`brightness` 同时压暗文字与底 | 文字 浅 13.8:1 / 深 10.1:1（实测 13.81 / 10.09–10.11） |
+| Focus-visible（键盘焦点） | Tab / 外接键盘聚焦 | 沿用全局 `button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px }`（`html.keel-pointer-modality` 触控会话不显示焦点环） | 焦点环 浅 6.11（对卡）/ 5.32（对底）、深 11.28 / 8.71 |
+| Disabled（原生 `disabled`：`!canPurchase \|\| offline \|\| !mobileStore \|\| store.purchaseBlocked`） | 离线 / 不可购买 / 商店阻塞 | `.membership-page .membership-switch-btn:disabled { opacity: 1; background: transparent; border-color: var(--line); color: var(--text-muted); cursor: not-allowed; }`——去掉 tonal 实底（回归卡底）、文字/图标降为 muted、边框退为 `--line` 装饰线；仍可读、明显不可点 | 文字/图标 浅 6.40:1 / 深 5.82:1（禁用控件本不受 1.4.11 约束，仍保持 ≥4.5:1） |
+
+**无障碍**：原生 `<button type="button">`，可访问名称 = 完整按钮文案（含价格与周期）；图标 `aria-hidden="true"` 不单独朗读；Enter/Space 原生触发；不新增 i18n 键、不新增图标资源文件。
+
+**200% / 320px**：`font-size` 继承 `.secondary` 17px（随系统缩放）；文案折行时按钮增高、图标垂直居中且不压缩；无横向溢出。
 
 ### 6.2 方案卡（radio）交互
 
@@ -491,6 +523,7 @@ export function formatMembershipDate(
 | `:931-940` 主按钮 | `subscribeWithPrice(price)` | `plan === "annual" ? subscribeAnnualWithPrice(price) : subscribeQuarterlyWithPrice(price)`；按钮下 `autoRenewNoteTerm(term)` |
 | `:957-1010` PLUS 区块 | `.membership-card.plus` + `.membership-current-card` | 合并为 `.membership-account-card`（含 pill 三态、有效期、续订行、`管理订阅` primary）；`remaining` 仅 `autoRenew === false` 时显示 |
 | `:1063-1092` 变更卡 | 胶囊 `toAnnual/toQuarterly` + primary 按钮 + 三行 `switchRules` | `.membership-change-card`：`section-title` + 一句规则 + `.secondary` 按钮（`switchToPlanWithPrice`）+ `变更规则 ▾` 折叠 |
+| `:1095-1110` 变更卡切换按钮（**0.3.83**） | `<button class="secondary" type="button">` 纯文字 | `<button class="secondary membership-switch-btn" type="button">` + 左侧 `<svg class="membership-switch-icon" viewBox="0 0 24 24" aria-hidden="true">`（双向切换箭头路径 `M7 7h11m0 0-3.2-3.2M18 7l-3.2 3.2M17 17H6m0 0 3.2-3.2M6 17l3.2 3.2`）+ `<span class="membership-switch-label">{t.switchToPlanWithPrice(…)}</span>`；`disabled` 条件、`onClick={() => void controller.purchase(otherPlan)}`、文案键与两方向不变；不加右侧 chevron |
 | `:1048-1062` 待生效卡 | `.change-card` | 同底 `.membership-change-card`，去胶囊外的改动（保留 `pendingLabel` 胶囊 + 本地化日期） |
 | `:1100-1125` 页脚 | `autoRenewNote` + 链接 | FREE：按钮下续订说明；页脚＝短版绑定说明 + `订阅说明 ▾`（`addressBindingNotePurchasable` 完整原文）+ 链接；PLUS：无自动续订脚注（卡内已表达）；PROCESSING：仅平台说明（Android）+ 链接 |
 | `:1127-1178` 管理弹窗 | 日期 `fullUntil` | 日期本地化（随 helper） |
@@ -498,7 +531,7 @@ export function formatMembershipDate(
 ### 9.2 `membership.css`（新增 / 修改 / 删除的类）
 
 **新增**：
-`.membership-status`、`.membership-status-row`、`.membership-status-text`、`.membership-status-sub`、`.membership-upgrade`、`.membership-section-title`、`.membership-benefit`、`.membership-plan-head`、`.membership-plan-radio`（含 `::after` 圆点）、`.membership-price-row`、`.membership-price`、`.membership-period`、`.membership-auto-renew`、`.membership-account-card`、`.membership-account-head`、`.membership-account-status`、`.membership-account-title`、`.membership-account-detail`、`.membership-plan-line`、`.membership-until`、`.membership-renew-line`、`.membership-renew-note`（含 `.warn`）、`.membership-change-card`、`.membership-change-rule`、`.membership-footnote`、`.membership-disclosure`、`.membership-disclosure-toggle`、`.membership-disclosure-panel`、`.membership-plan-card-disabled`（可选）。
+`.membership-status`、`.membership-status-row`、`.membership-status-text`、`.membership-status-sub`、`.membership-upgrade`、`.membership-section-title`、`.membership-benefit`、`.membership-plan-head`、`.membership-plan-radio`（含 `::after` 圆点）、`.membership-price-row`、`.membership-price`、`.membership-period`、`.membership-auto-renew`、`.membership-account-card`、`.membership-account-head`、`.membership-account-status`、`.membership-account-title`、`.membership-account-detail`、`.membership-plan-line`、`.membership-until`、`.membership-renew-line`、`.membership-renew-note`（含 `.warn`）、`.membership-change-card`、`.membership-change-rule`、`.membership-footnote`、`.membership-disclosure`、`.membership-disclosure-toggle`、`.membership-disclosure-panel`、`.membership-plan-card-disabled`（可选）、**`.secondary.membership-switch-btn`（0.3.83；基础规则必须带 `.secondary` 前缀，特异性 0,2,0，覆盖 `styles.css` `.secondary` 的 `border-color`；含 `:hover:not(:disabled)`、`.membership-page …:disabled` 覆盖）**、**`.membership-switch-icon`**、**`.membership-switch-label`**。
 
 **修改**：
 - `.membership-page`：加组件常量（§3.2）；gap 由固定 14 改为分档（用 margin 控制组/区块间距，容器 `gap: 0` 或保留 0 后在子块上设 margin）。
@@ -574,8 +607,14 @@ export function formatMembershipDate(
 | 深 | `--warn-ink` #e8b86d | 合成 warn-dim #2a292b | **7.93:1** | 已取消自动续订 pill |
 | 深 | `--text-body` .84 on 合成 surface-2 #202734 | — | **9.81:1** | 状态条 |
 | 深 | `--text-muted` .58 on #202734 | — | **5.49:1** | 状态条到期行 |
+| 浅 | `--text` #0B1220 on `--surface-2` #E9F1EF（切换按钮底） | — | **16.31:1** | 切换按钮文字/图标（0.3.83） |
+| 深 | `--text` #e9f4f2 on 合成 `--surface-2` #2b323f（叠 `--surface` 卡） | — | **11.46:1** | 切换按钮文字/图标（0.3.83） |
+| 浅 | 禁用文字/图标 `--text-muted` #52616B on 卡底 #FFFFFF | — | **6.40:1** | 切换按钮禁用态（0.3.83） |
+| 深 | 禁用文字/图标 `--text-muted` .58 合成 #919a9f on 卡底 #171e2c | — | **5.82:1** | 切换按钮禁用态（0.3.83） |
 
 - 非文字对比：`--border-control` #7A8791 on #FFFFFF = **3.68:1**（≥3:1，次按钮描边）；`--accent-ink` 描边 on 白 = 6.11:1、on 深底 = 12.66:1（选中卡描边/radio）；`--line-strong` 浅色 rgba(11,18,32,.24) 合成 ≈ #C2C6CB on 白 ≈ 1.7:1（仅装饰性分隔/未选 radio 外圈，不承载唯一信息——radio 选中另有填充圆点与底色）。
+- **切换按钮控件边界（0.3.83）**：`--text-muted` 1px 边——浅色 #52616B 对按钮底 #E9F1EF = **5.58:1**、对卡底 #FFFFFF = **6.40:1**；深色 .58 合成（叠按钮底 #99a3a7）对 #2b323f = **5.00:1**、对卡底 #171e2c = **5.82:1**；均 ≥3:1。**不采用** `--border-control`（浅色 #7A8791 对按钮底 3.21:1、对白 3.68:1 达标，但深色值 = `--line-strong` 24%，对 tonal 底仅 **1.60:1**、对卡 **2.08:1**，不满足 ≥3:1）与 `--line-strong`（浅色对底 1.49:1 / 对卡 1.71:1，亦不满足）。Hover 边框 `--text`：浅 16.31:1 / 深 11.46:1。按下态（全局 `brightness(0.92)` 同时压暗文字与底）文字：浅 **13.8:1** / 深 **10.1:1**（13.81 / 10.09–10.11）。焦点环 `--focus-ring`：浅 #0B6E66 对卡 6.11:1 / 对底 5.32:1；深 #5eead4 对卡 11.28:1 / 对底 8.71:1。
+- **对比度取整口径**：深色半透明令牌按 8-bit 取整合成后再算（`--surface` 叠 `#0b1220` → `#171e2c`，`--surface-2` 叠卡 → `#2b323f`），表中数值即此口径（保留两位）；若按浮点不取整合成，深色数值略有差异——文字 11.38（表 11.46）、焦点环 11.24 / 8.64（表 11.28 / 8.71）、边界 4.96 / 5.82（表 5.00 / 5.82），差 ≤0.08，均 ≥ 阈值；落码测试断言允许该取整差（≥ 阈值即可）。
 - 所有文本均 ≥ **5.02:1**（最低为浅色 `--warn-ink` on `--warn-dim`；合并卡内 `--warn-ink` on `--accent-dim` = 5.17:1）。实现时以原型对比度表与 `preview_eval` 实测复核。
 
 ---
@@ -584,13 +623,13 @@ export function formatMembershipDate(
 
 | 检查 | 要点 |
 |---|---|
-| 320px 宽 | 页面左右 16px；方案卡/合并卡/变更卡不出现横向滚动；价格行允许换行（`$105.99` + `/ 3 个月` 可折为两行）；主按钮文案可换行；页脚链接 44px 热区不重叠 |
-| 200% 字号 | 所有 5 档字号随缩放（原型 `--fs:2` 模拟）；方案卡高度随内容增长；`Plan-name`、价格、副行不重叠不截断；合并卡 pill 与「会员已生效」可换行（`flex-wrap: wrap`）；主按钮/次按钮高度增长（`min-height: 48px` 不限制上限）；折叠正文可读；无横向溢出 |
-| 浅色 | 页面白、状态条 #E9F1EF、选中卡/合并卡 #E3F3F0、描边 #0B6E66；`--text-muted` 6.40:1；无 amber 出现在推荐/选中/生效 |
-| 深色 | 状态条合成 #202734、选中卡/合并卡合成 #173039、描边 #5eead4；`--text-muted` 5.21:1（accent-dim 底）；无 amber 出现在推荐/选中/生效 |
-| 键盘/读屏 | Tab 顺序：状态条（无焦点）→ 方案 radio（仅选中项 tab）→ 主按钮 → 折叠开关 → 条款 → 隐私；PLUS：管理订阅 → 切换方案（次按钮）→ 变更规则折叠 → 折叠开关 → 链接；焦点环 2px |
-| 触控 | 方案卡整卡、主/次按钮 48、折叠开关 44、链接 44（Android 48） |
-| 状态回归 | FREE 可购买 / 到期 / 不可购买 / 离线 / CHECKING / CHECK_FAILED / PROCESSING / PLUS 自动续订开·关·未知 / 待生效降级 / 跨端只读 / 管理弹窗 / BLOCKED / PROBE_FAILED |
+| 320px 宽 | 页面左右 16px；方案卡/合并卡/变更卡不出现横向滚动；价格行允许换行（`$105.99` + `/ 3 个月` 可折为两行）；主按钮文案可换行；**切换按钮文案可换行、图标 `flex: none` 不压缩不压字、按钮增高**；页脚链接 44px 热区不重叠 |
+| 200% 字号 | 所有 5 档字号随缩放（原型 `--fs:2` 模拟）；方案卡高度随内容增长；`Plan-name`、价格、副行不重叠不截断；合并卡 pill 与「会员已生效」可换行（`flex-wrap: wrap`）；主按钮/次按钮高度增长（`min-height: 48px` 不限制上限）；**切换按钮折行增高、图标垂直居中**；折叠正文可读；无横向溢出 |
+| 浅色 | 页面白、状态条 #E9F1EF、选中卡/合并卡 #E3F3F0、描边 #0B6E66；`--text-muted` 6.40:1；无 amber 出现在推荐/选中/生效；切换按钮底 #E9F1EF、边 #52616B、文字/图标 #0B1220 |
+| 深色 | 状态条合成 #202734、选中卡/合并卡合成 #173039、描边 #5eead4；`--text-muted` 5.21:1（accent-dim 底）；无 amber 出现在推荐/选中/生效；切换按钮底合成 #2b323f、边 `--text-muted` 合成、文字/图标 #e9f4f2 |
+| 键盘/读屏 | Tab 顺序：状态条（无焦点）→ 方案 radio（仅选中项 tab）→ 主按钮 → 折叠开关 → 条款 → 隐私；PLUS：管理订阅 → 切换方案（次按钮）→ 变更规则折叠 → 折叠开关 → 链接；焦点环 2px；切换按钮可访问名称为完整文案（含价格与周期），图标不单独朗读 |
+| 触控 | 方案卡整卡、主/次按钮 48、折叠开关 44、链接 44（Android 48）；切换按钮 48 高、全宽 |
+| 状态回归 | FREE 可购买 / 到期 / 不可购买 / 离线 / CHECKING / CHECK_FAILED / PROCESSING / PLUS 自动续订开·关·未知 / 待生效降级 / 跨端只读 / 管理弹窗 / BLOCKED / PROBE_FAILED；**切换按钮：默认 / hover / pressed / focus-visible / disabled（离线、purchaseBlocked、store 不可用）/ 降级与升级两方向** |
 
 ---
 
@@ -618,6 +657,7 @@ export function formatMembershipDate(
 | 裁决 3 | 折算/节省不做，仅「推荐」 | ✅ | §5.2 |
 | 裁决 4 | 不新增金色令牌；对比度实测 | ✅ §3/§10 | §3/§10 |
 | 裁决 7 | 不改业务规则/价格来源/恢复入口/共享清单；不 commit/push | ✅ §9.4 | §9.4 |
+| **0.3.83 用户反馈** | 「变更方案」卡切换按钮看起来像文字/输入框，不像按钮 | ✅ tonal 实底 `--surface-2` + `--text-muted` 1px 边界（≥3:1）+ 左侧 20px 切换图标 + 17/600 `--text`；无右 chevron；pressed / focus-visible / disabled 态；不抢主按钮；不改共享 `.secondary`/文案键/逻辑；验收要点见 §14 | §6.1.1、§10、§14 |
 
 ---
 
@@ -635,3 +675,37 @@ export function formatMembershipDate(
 10. **原型价格占位**：原型使用仓库 `client/ios/src-tauri/gen/apple/Keel.storekit` 当前 `displayPrice`：季度 `$105.99`、年度 `$359.99`（截图中的 `$149.99`/`$499.99` 为沙盒值）；实现必须继续读取 StoreKit 返回值，不得硬编码。
 11. **品牌文档**：`brand.md` 仍写 Brass 为会员受限辅助色（见 §1 注），实现以本规格（accent 系）为准，后续由文档维护方同步。
 12. **深色 `--accent-dim` 上的 `--text-muted`**：实测 5.21:1（达标但余量较小）；若后续调整透明度需重测。
+13. **`.secondary.membership-switch-btn` 与全局规则（0.3.83）**：**基础规则必须写 `.secondary.membership-switch-btn`（0,2,0）**——`styles.css:900` 的 `.secondary` 与单类 `.membership-switch-btn`（0,1,0）同特异性且后加载，只写单类会被 `.secondary { border: 1px solid var(--border-control) }` 覆盖回 `--border-control`（深色对 tonal 底约 2.04:1，不达标）；`.membership-switch-btn:hover:not(:disabled)`（0,3,0）与 `.membership-page .membership-switch-btn:disabled`（0,3,0）特异性已足够。按下态沿用全局 `button:not(:disabled):active { filter: brightness(0.92) }`、焦点沿用全局 `button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px }`，本类不覆盖；禁用态用 `.membership-page .membership-switch-btn:disabled { opacity: 1; background: transparent; border-color: var(--line); color: var(--text-muted); }` 覆盖全局 `button:disabled { opacity: .45 }`。图标为内联 SVG（`aria-hidden="true"`、`stroke: currentColor`），不新增图标资源、不新增 i18n 键；`.secondary` 其余使用处（错误重试、管理弹窗关闭、冲突次按钮等）不受影响。**落码时实现会话在 `contrast.test.ts` 补 `border-color: var(--text-muted)`（带 `.secondary` 前缀的 `.secondary.membership-switch-btn` 规则）断言**，防回归到 `--border-control`。
+14. **对比度守卫**：`contrast.test.ts` 若扫描 `membership.css`，`--text-muted` 作为边框属既有语义 token，无硬编码色；若测试断言 `--border-control` 为 `.secondary` 唯一边框，切换按钮的 `border-color` 覆盖不改变 `.secondary` 规则本身。
+
+---
+
+## 14. 0.3.83 验收要点（切换按钮可点 affordance；供主 PM 并入验收单）
+
+前置：iOS 真机（或 Android 真机）已登录且 Plus 生效（年度订阅 · 自动续订中）→ 设置 → 会员（PLUS 生效态）；深浅色各走一遍（外观：跟随系统 / 浅色 / 深色）。
+
+| # | 步骤 | 预期 |
+|---|---|---|
+| V1 | 看「变更方案」卡内的切换按钮（深色 + 浅色） | 有实底（深色比卡片底略亮；浅色为淡青灰 `#E9F1EF`）；有清晰 1px 边框；左侧有双向切换箭头图标；文字 17px 加粗（600）；整体一眼是按钮，不再像一段文字/输入框 |
+| V2 | 对比上方「管理订阅」与卡片下方「变更规则 ▾」 | 每屏仍只有一个青色实底主按钮（「管理订阅」）；切换按钮为中性 tonal 次级按钮，不抢主按钮；「变更规则 ▾」仍为文字级折叠开关；切换按钮**右侧无 chevron**，不与折叠开关混淆 |
+| V3 | 按住切换按钮不放（按下态） | 整钮略变暗；松开恢复；不误触其它控件 |
+| V4 | 外接键盘 Tab 聚焦切换按钮（焦点态） | 出现 2px 焦点环（浅色深青 / 深色亮青），与按钮边缘留 2px 间距；Enter/Space 可触发；触屏点按不出现焦点环 |
+| V5 | 断网（或使购买不可用）后看切换按钮（禁用态） | 失去实底（回到卡片底色）、文字与图标变灰（仍可读）、边框变弱；点击无反应；恢复网络/可购买后恢复实底可点 |
+| V6 | 年度 → 季度（降级方向） | 规则句「降级将在当前周期结束后生效。」；按钮文案「切换到季度订阅 · $105.99 / 3 个月」（价格取 StoreKit 实际 `displayPrice`）；点击走既有系统订阅确认流程 |
+| V7 | 季度 → 年度（升级方向） | 规则句「升级即时生效并按比例结算。」；按钮文案「切换到年度订阅 · $359.99 / 年」；图标与降级方向相同 |
+| V8 | 切英文 | 文案「Switch to Quarterly · … / Switch to Annual · …」，无新增/缺失文案 |
+| V9 | 系统字号放大到 200%（或 WebView 200%）与 320px 窄屏 | 按钮文案换行、按钮增高、图标不压字不压缩、无横向滚动；卡片其它内容不重叠 |
+| V10 | 读屏（VoiceOver / TalkBack）聚焦切换按钮 | 朗读完整按钮文案（含价格与周期）；图标不单独朗读；角色为按钮 |
+| V11 | 回归 | 点切换按钮仍拉起系统订阅流程（`controller.purchase(otherPlan)`）；管理订阅弹窗、变更规则折叠、待生效降级卡（无按钮）、跨端只读（无变更卡）均不变；FREE 页主按钮、次按钮样式不变 |
+
+对比度预期（实测见 §10）：文字/图标 浅 16.31:1 / 深 11.46:1；控件边界 浅 5.58（对底）/ 6.40（对卡）、深 5.00 / 5.82；禁用文字 浅 6.40 / 深 5.82；焦点环 浅 6.11 / 深 11.28（对卡）。
+
+---
+
+## 15. 修订记录
+
+| 日期 | 版本 | 修订 | 位置 |
+|---|---|---|---|
+| 2027-01-02 | 初稿 | 会员页重设计定稿（P0 + P1 + P2；实现 `8a88665`） | 全文 |
+| 2027-01-02 | 0.3.83 修订 | 用户 0.3.82 真机反馈「变更方案卡切换按钮看起来像文字/输入框」→ 新增 `.secondary.membership-switch-btn`（tonal 实底 `--surface-2` + `1px solid var(--text-muted)` 边界 + 左侧 20px 双向切换图标 + 17/600 `--text`；无右 chevron；默认/hover/pressed/focus-visible/disabled 态；不改共享 `.secondary`、文案键 `switchToPlanWithPrice` 与业务逻辑）；补对比度实测（§10）、类清单（§9.2）、结构差异（§9.1）、回归（§11）、覆盖（§12）、风险（§13 第 13–14 条）、「0.3.83 验收要点」（§14）；原型新增 F 组状态帧（f1–f7）与对比度行 | §1/§3.1/§5.3/§6.1/§6.1.1/§9/§10/§11/§12/§13/§14/§15 |
+| 2027-01-02 | 0.3.83 修订（Vera PASS_WITH_NOTES 回填） | P2-1：基础规则统一写 `.secondary.membership-switch-btn`（0,2,0，避免被后加载的 `styles.css .secondary` 覆盖 `border-color`），§6.1.1/§9.2/§13-13 与原型 CSS 同步，落码由 `contrast.test.ts` 补 border-color 断言；P3-1：按下态对比按 `brightness(0.92)` 同时压暗文字与底更正为 浅 13.8 / 深 10.1（§6.1.1/§10/F3 注）；P3-2：`--text-muted` 作切换按钮边界为有意用法（ui-style-guide §3.2/§3.4/§6.10）；另注明对比度取整口径（8-bit 取整合成 vs 浮点合成差 ≤0.08） | §6.1.1/§10/§13/§15 |
