@@ -1340,4 +1340,28 @@ mod tests {
         assert_eq!(events, vec![("guard", true), ("clear", true)]);
         assert!(!preview_active_on_main());
     }
+
+    /// `ios.rs` only compiles for iOS, so its detach guards are pinned here:
+    /// a failed WebView restore must log a fixed warning, and the scroll-view
+    /// restore probes both accessors before messaging it (never crash on a
+    /// missing selector). Only snapshots that were applied are restored.
+    #[test]
+    fn detach_preview_restore_guards_draws_background_and_scroll_view() {
+        let source = include_str!("scanner/ios.rs");
+        let detach = source
+            .split("unsafe fn detach_preview")
+            .nth(1)
+            .expect("detach_preview exists")
+            .split("// ---- build, stop, torch")
+            .next()
+            .expect("detach_preview ends before build section");
+        assert!(detach.contains("if !keel_ios_webview_draws_background_set(view, original)"));
+        assert!(detach.contains("keel-ios: warning webview drawsBackground restore failed"));
+        assert!(detach.contains("respondsToSelector: objc2::sel!(drawsBackground)"));
+        assert!(detach.contains("respondsToSelector: objc2::sel!(setDrawsBackground:)"));
+        assert!(detach.contains("keel-ios: warning scrollView drawsBackground restore unavailable"));
+        assert!(detach.contains("BoolSnapshot::restore_value"));
+        assert!(detach.contains("keel_ios_webview_draws_background_set(view, original)"));
+        assert!(detach.contains("msg_send![scroll, setDrawsBackground: original]"));
+    }
 }

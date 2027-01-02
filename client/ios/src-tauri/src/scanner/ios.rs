@@ -640,7 +640,9 @@ unsafe fn detach_preview(view: &AnyObject, attachment: PreviewAttachment) {
         .webview_draws_background
         .and_then(BoolSnapshot::restore_value)
     {
-        let _ = keel_ios_webview_draws_background_set(view, original);
+        if !keel_ios_webview_draws_background_set(view, original) {
+            crate::log::log_line("keel-ios: warning webview drawsBackground restore failed");
+        }
     }
     if let Some(original) = attachment
         .scroll_draws_background
@@ -648,7 +650,17 @@ unsafe fn detach_preview(view: &AnyObject, attachment: PreviewAttachment) {
     {
         let scroll: *mut AnyObject = msg_send![view, scrollView];
         if !scroll.is_null() {
-            let _: () = msg_send![scroll, setDrawsBackground: original];
+            let can_read: bool =
+                msg_send![scroll, respondsToSelector: objc2::sel!(drawsBackground)];
+            let can_write: bool =
+                msg_send![scroll, respondsToSelector: objc2::sel!(setDrawsBackground:)];
+            if can_read && can_write {
+                let _: () = msg_send![scroll, setDrawsBackground: original];
+            } else {
+                crate::log::log_line(
+                    "keel-ios: warning scrollView drawsBackground restore unavailable",
+                );
+            }
         }
     }
 }
