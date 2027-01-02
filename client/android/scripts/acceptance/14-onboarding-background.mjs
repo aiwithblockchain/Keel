@@ -17,6 +17,7 @@
 import {
   ACTIVITY,
   acceptOnboardingConsent,
+  acceptPreUseNotice,
   adb,
   backgroundHome,
   clickOnboardingAction,
@@ -435,6 +436,27 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
 
   // Done requires a nickname that identifies this platform/device account.
   await setNativeValue(conn, "#keel-nickname", deviceNickname());
+  let nextClick = { ok: false, reason: "not clicked" };
+  for (let i = 0; i < 50; i += 1) {
+    nextClick = await clickOnboardingAction(conn, "primary");
+    if (nextClick.ok) break;
+    await sleep(120);
+  }
+  step(
+    "Done Next is accepted with the per-device nickname",
+    { clicked: true },
+    { clicked: nextClick.ok === true, reason: nextClick.reason ?? null },
+    nextClick.ok === true,
+  );
+  const noticeReady = await waitForSelector(conn, ".notice-ack", 30000);
+  step("the pre-use notice step renders", true, noticeReady, noticeReady === true);
+  const acked = await acceptPreUseNotice(conn);
+  step(
+    "the pre-use notice acknowledgment is accepted",
+    true,
+    acked,
+    acked === true,
+  );
   let startClick = { ok: false, reason: "not clicked" };
   for (let i = 0; i < 50; i += 1) {
     startClick = await clickOnboardingAction(conn, "primary");
@@ -442,7 +464,7 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
     await sleep(120);
   }
   step(
-    "Done Start is accepted with the per-device nickname",
+    "Get started is accepted after acknowledging the notice",
     { clicked: true },
     { clicked: startClick.ok === true, reason: startClick.reason ?? null },
     startClick.ok === true,

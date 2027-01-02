@@ -691,6 +691,31 @@ export async function acceptOnboardingConsent(conn) {
   return false;
 }
 
+/**
+ * Accept the onboarding step-5 pre-use notice checkbox (.notice-ack) if it is
+ * not already pressed, and confirm it reports aria-pressed=true.
+ */
+export async function acceptPreUseNotice(conn) {
+  const read = () =>
+    conn.evaluate(
+      `document.querySelector(".notice-ack")?.getAttribute("aria-pressed") ?? null`,
+    );
+  if ((await read()) === "true") return true;
+  const clicked = await conn.evaluate(`(() => {
+    const el = document.querySelector(".notice-ack");
+    if (!el || el.disabled) return false;
+    el.click();
+    return true;
+  })()`);
+  if (!clicked) return false;
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if ((await read()) === "true") return true;
+    await sleep(100);
+  }
+  return false;
+}
+
 /** Click an onboarding header Back icon or a primary button in .ob-actions. */
 export async function clickOnboardingAction(conn, kind) {
   return conn.evaluate(`(() => {
@@ -907,6 +932,10 @@ export async function enterImportOnboardingToPassword(
   return { wordCount: words.length };
 }
 
+/**
+ * Accept the step-4 nickname requirement and advance to the step-5
+ * pre-use notice (primary button "Next", no longer finishes onboarding).
+ */
 async function completeOnboardingAfterPassword(conn, nickname) {
   const password = testPassword();
   await setInputValue(conn, "#keel-password", password);
@@ -917,15 +946,28 @@ async function completeOnboardingAfterPassword(conn, nickname) {
     throw new Error(`password continue failed: ${cont?.reason || "unknown"}`);
   }
   if (!(await waitForSelector(conn, "#keel-nickname", 60000))) {
-    throw new Error("done step did not render after password");
+    throw new Error("nickname step did not render after password");
   }
   await setInputValue(conn, "#keel-nickname", nickname);
   if (!(await waitForPrimaryEnabled(conn, 10000))) {
-    throw new Error("done Start did not enable after nickname");
+    throw new Error("nickname Next did not enable after nickname");
+  }
+  const next = await clickOnboardingAction(conn, "primary");
+  if (!next?.ok) {
+    throw new Error(`nickname Next failed: ${next?.reason || "unknown"}`);
+  }
+  if (!(await waitForSelector(conn, ".notice-ack", 30000))) {
+    throw new Error("pre-use notice step did not render after nickname");
+  }
+  if (!(await acceptPreUseNotice(conn))) {
+    throw new Error("pre-use notice acknowledgment was not accepted");
+  }
+  if (!(await waitForPrimaryEnabled(conn, 10000))) {
+    throw new Error("notice Get started did not enable after acknowledgment");
   }
   const start = await clickOnboardingAction(conn, "primary");
   if (!start?.ok) {
-    throw new Error(`done Start failed: ${start?.reason || "unknown"}`);
+    throw new Error(`notice Get started failed: ${start?.reason || "unknown"}`);
   }
   if (!(await waitForSelector(conn, ".chats, .home-placeholder", 60000))) {
     throw new Error("Home did not render after completing onboarding");
