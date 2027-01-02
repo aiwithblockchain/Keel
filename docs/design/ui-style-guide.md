@@ -197,6 +197,8 @@
 
 > 完整 token 列表（含 `--viewer-*`、`--scan-*`、`--qr-*` 等固定深色面）见 `packages/ui/src/styles.css` 顶部 `:root`。`--keel-safe-bottom` 等布局变量见 §5。
 
+> **类 → token 速查（2027-01-02 新建聊天入口收敛，修订 58）**：`.new-chat-self`（本人地址拦截块）= `--surface-2` 底 + `1px solid var(--line)` 边 + 12px 圆角，文字 `.new-chat-self-text` 14px/1.55 `--text-body`，动作 `.new-chat-self-action` 15px/600 `--accent-ink`、`min-height: 44px`、无边框无底色；`.new-chat-menu-option`（`+` 菜单选项，复用 `.dock-option`）= `--surface` 底 + `1px solid var(--control-border)` 边 + 14px 圆角，图标盒 `.dock-icon` 36×36 10px 圆角 `--surface-2` 底、20px 描边 1.8 圆头 `--accent-ink` 图标，标题 17px/600 `--text`，说明 `.sub` 13px/1.4 `--text-muted`；微调（padding 12px、左对齐、图标颜色/尺寸、sub 行高）全部限定在 `.new-chat-menu` 作用域内，不影响 Attach dock 的全局 `.dock-option` / `.dock-icon`；`.my-info-*`（我的信息页）= 页面底 `--share-address-bg`（深色 `#0b1220` / 浅色 `#F7F9F8`，与延迟解密信封页共用）、卡片 `.my-info-card` `--surface` 底 + `1px solid var(--line)` 边、地址块 `.my-info-address` `--input-bg` 底 + `--text`、二维码 `.my-info-qr path` `fill: var(--text)`、说明 `.my-info-lede` `--text-muted`、状态行 `.my-info-status` `--text-body`。
+
 ### 3.3 固定深色面（不随主题翻转）
 
 下列表面在浅色主题下也保持深色外观，只允许使用固定 token，不能引用语义 token 或 legacy token（`contrast.test.ts` 校验）：
@@ -240,11 +242,11 @@
 | Title1 | 28px | 400 / 700 | 引导页标题（`.ob-title`）、会话结束页 `h1`、会员卡标题（`.membership-title`），均 700 |
 | Title2 | 22px | 400 / 700 | 锁定页 `h1`、联系人名（`.contact-name`）、权限引导 `h1`、方案价格（`.plan-price`）、当前方案名（`.membership-current-plan`），均 700 |
 | Title3 | 20px | 400 / 600 | 页头 `h1`（`.chats-head h1` / `.settings-head h1`）、对话框 / sheet 标题、导出页头、扫码页头、账户名、普通页 `h2`，均 600 |
-| Headline | 17px | 600 | 聊天气泡、列表项名（`.convo-name`）、聊天页标题、主按钮、权限名、空状态标题、dock 选项标题 |
+| Headline | 17px | 600 | 聊天气泡、列表项名（`.convo-name`）、聊天页标题、主按钮、权限名、空状态标题、dock 选项标题、我的信息页昵称（`.my-info-name`） |
 | Body | 17px | 400 / 500 / 600 | 页面正文、`.msg` 气泡、会员 lede、锁定页副标题、次按钮（400）、文字按钮 `.ghost`（400）、设置行主标签（500）、表单正文、消息长按菜单项 `.msg-menu-item`（500） |
 | Callout | 16px | 400 / 600 | 输入控件（`input` / `textarea` / `select` / `.profile-input` / `.composer-input`）、锁定页占位、新建聊天扫码行标题（`.new-chat-scan-title`，600） |
-| Subheadline | 15px | 400 / 600 | 辅助说明（`.choice span`、会员方案说明、同步副标题、错误卡正文）、设置值（15px）、小号操作按钮 / 链接、桌面侧栏 tab、会话列表预览、导出单词（`.export-word`，窄屏 14.5px 保 3 列）、首启助记词 `.word` 与确认选项 `.confirm-row .word`（15px）、新建聊天分享卡标题（15px 600） |
-| Footnote | 13px | 400 / 600 | 字段标签、通用说明 / 提示条 / 对话框正文、地址与 URL 辅助、小标签、小组件副标题、设置分组标题（`13px 600` 大写） |
+| Subheadline | 15px | 400 / 600 | 辅助说明（`.choice span`、会员方案说明、同步副标题、错误卡正文）、设置值（15px）、小号操作按钮 / 链接、桌面侧栏 tab、会话列表预览、导出单词（`.export-word`，窄屏 14.5px 保 3 列）、首启助记词 `.word` 与确认选项 `.confirm-row .word`（15px）、新建聊天本人地址拦截动作「查看我的信息」（`.new-chat-self-action`，15px/600） |
+| Footnote | 13px | 400 / 600 | 字段标签、通用说明 / 提示条 / 对话框正文、地址与 URL 辅助、小标签、小组件副标题、设置分组标题（`13px 600` 大写）、我的信息页地址 `.my-info-address`（13px 等宽）与说明 `.my-info-lede`、我的信息页状态行 `.my-info-status`、`+` 菜单说明 `.new-chat-menu .sub`（13px） |
 | Caption1 | 12px | 400 / 500 | 通用 `.tiny` / `.hint`、tab 标签、行内旁注、字符计数、会员辅助说明 |
 | Caption2 | 11px | 400 / 600 | 徽标（`.badge` / `.tier-badge` / `.membership-badge`，大写、`letter-spacing: 0.06–0.08em`）、聊天气泡脚注（时间 / 状态）、导出提示与索引、最小号按钮文字 |
 
@@ -275,7 +277,9 @@
 | 会员页 `.membership-page` | `padding: 16px 16px 44px`，`gap: 14px` |
 | 结束页 `.ended-screen` | `padding: 44px 24px calc(34px + var(--keel-safe-bottom))` |
 | 首启 `.ob-top` / `.ob-bar` / `.ob-actions` | `.ob-top` `min-height: 32px`、`gap: 10px`、`margin-bottom: 10px`；`.ob-bar` `margin-bottom: 46px`（1px 进度条）；`.ob-actions` `padding: 10px 16px`、`gap: 8px`、无顶部分隔线 |
-| 新建聊天 `.new-chat` | 纵向 `gap: 16px`；`.new-chat-group` `gap: 8px`；地址容器 `.new-chat-address-field` `gap: 8px`、`padding-right: 2px`；扫码行 `margin: 8px 0 32px`、`padding: 18px 14px 18px 10px`；分享卡 `gap: 10px` |
+| 新建聊天 `.new-chat` | 纵向 `gap: 16px`；`.new-chat-group` `gap: 8px`；地址容器 `.new-chat-address-field` `gap: 8px`、`padding-right: 2px`；扫码行 `margin: 8px 0 32px`、`padding: 18px 14px 18px 10px`；本人地址拦截 `.new-chat-self` `padding: 10px 12px`、`gap: 2px` |
+| `+` 菜单 `.new-chat-menu` | 选项列表 `.new-chat-menu-list` `gap: 10px`；选项 `.new-chat-menu .dock-option` `padding: 12px`、`gap: 12px`；桌面 `.sheet-wrap .new-chat-menu` 宽 `calc(100% - 48px)`、`max-width: 480px`、`margin: 0 auto 24px` |
+| 我的信息页 `.content.my-info` | 纵向 `gap: 16px`、`padding: 16px 16px 32px`；卡片 `.my-info-card` `padding: 20px 16px`、`gap: 8px`；动作区 `.my-info-actions` `gap: 10px` |
 | 消息长按菜单 `.msg-menu` | 宽 `104px`、距气泡 `gap 4px`、距视口边 `margin 12px`；单行项 `padding: 10px 14px` |
 
 常用间距值：4 / 6 / 8 / 10 / 12 / 14 / 16 / 18 / 24px。新增页面优先复用这些值，不引入 13、17、19 等零散数。
@@ -287,9 +291,9 @@
 | 6px | 全局表单输入框（`input` / `textarea` / `.profile-input`）、主/次按钮（`.primary` / `.secondary`、桌面 `.tabbar-new`）、锁定页输入框与解锁按钮；气泡尾部角（`.msg.them.tail` 左下、`.msg.me.tail` 右下） |
 | 10px | 图标按钮（`.icon-btn` / `.header-cta`）、提示条、桌面侧栏选中 tab、导出 toast |
 | 11px | 举报类别等小选择按钮、首启确认选项 `.confirm-row .word` |
-| 12px | 卡片、请求横幅、提示条、媒体气泡、骨架屏等非控件容器（`.new-chat-share-card`、`.report-check`、首启助记词 `.word` 等沿用） |
-| 14px | 设置卡、会员卡、请求横幅、资料行、新建聊天扫码行 |
-| 15–16px | 自定义资料行；聊天气泡（16px）、对话框（16px）、录音面板 |
+| 12px | 卡片、请求横幅、提示条、媒体气泡、骨架屏等非控件容器（`.new-chat-self`、`.report-check`、首启助记词 `.word` 等沿用） |
+| 14px | 设置卡、会员卡、请求横幅、资料行、新建聊天扫码行、`+` 菜单选项 `.dock-option` |
+| 15–16px | 自定义资料行；聊天气泡（16px）、对话框（16px）、我的信息页卡片 `.my-info-card` 与桌面 `+` 菜单 `.new-chat-menu`（16px）、录音面板 |
 | 20px | 底部 sheet 顶部两角（`20px 20px 0 0`）、延迟解密信封卡 |
 | 22px | 消息长按浮动菜单 `.msg-menu` 与 `.msg-menu-item` |
 | 24px / 999px | composer 胶囊（24px）；tab 项、胶囊底栏、徽标、开关、发送圆钮（999px） |
@@ -385,7 +389,7 @@
 - 例外：聊天 composer 外层 `.composer-pill` 为无边框 24px 圆角胶囊容器（`--input-bg`，浅色 `#EDEEEF`），内部 `.composer-input` 透明无边框。
 - **多行自适应输入框**：首启导入短语 `#keel-import-words` 与新建聊天地址 `#keel-new-address` 均为可换行 `textarea`。默认高度由 `rows` 给出（导入 `rows={2}`；新建聊天 `rows={1}`），随输入以 `height: auto` → `height: scrollHeight px` 自适应增高、`overflow: hidden`、`resize: none`；聚焦时不显示全局内嵌 `box-shadow` 聚焦环（`box-shadow: none`）。导入短语保留 `min-height: 0`（不再固定 160px 高）；新建聊天地址容器 `.new-chat-address-field` 用 `--input-bg` 填充、6px 圆角、`display: flex; align-items: center; gap: 8px; padding-right: 2px`，内部 textarea 透明无底、`word-break: break-all`，粘贴内容会剥除换行符，按 Enter 等价点击内嵌 Next（忽略 IME 组字态）。
 - **原生粘贴菜单（共享 `usePasteMenu`）**：新建聊天地址框与首启导入短语框点击后由 `pasteMenu.ts` 在下一帧读取光标框（隐藏镜像排版前缀 + 标记定位行/列）并调用 `platform.presentPasteMenu({ x, y, width, height, sourceX, sourceY })`，在光标旁弹出原生粘贴卡（iOS / Android 见 §9）；焦点与点击共用同一帧调度，程序化聚焦（无 tap 点，如报错后 `focusImportField()`）不弹卡；卸载时取消挂起帧。
-- 新建聊天地址框无可见 label / Required 标记，仅 `aria-label` = `My Keel address` /「我的 Keel 地址」；占位 `“Paste to recognize” or enter address` /「「粘贴识别」或手动输入 Keel 地址」。
+- 新建聊天地址框无可见 label / Required 标记，仅 `aria-label` = `Their Keel address` /「对方的 Keel 地址」（`newChat.addressLabel`，2027-01-02 起；原 `My Keel address` 随本人分享区移除）；占位 `“Paste to recognize” or enter address` /「「粘贴识别」或手动输入 Keel 地址」。Step 1 命中本人地址时不走查询，字段下方渲染 `.new-chat-self`（`role="alert"`、`id="keel-new-address-self"`，`aria-describedby` 指向它；不置 `aria-invalid`，输入变更即清除；样式见 §6.13）。
 
 ### 6.5 卡片与列表行
 
@@ -404,7 +408,7 @@
 |---|---|
 | 底部 sheet `.sheet` | 挂 `.sheet-wrap`（`position: fixed; inset: 0; z-index: 30`，`--scrim` 遮罩，底对齐）；`border-radius: 20px 20px 0 0`、`--sheet-bg`、`border-top: 1px solid var(--border-control)`、`max-height: 82%`、`padding: 16px 16px calc(22px + var(--keel-safe-bottom))`；标题 20px / 600；带拖拽柄的行 `.sheet-handle` |
 | 居中对话框 `.dialog` | 挂 `.dialog-wrap`（`position: fixed; inset: 0; z-index: 31`，`--scrim-dialog`，居中，`padding: 24px`）；`border: 1px solid var(--border-control)`、16px 圆角、`--dialog-bg`、`padding: 18px`、`gap: 12px`、`max-height: calc(100dvh - 48px)`；标题 20px / 600，正文 13px muted、行高 1.55；按钮纵向排列、`gap: 8px`，主/次按钮 `min-height: 48px`（iOS 44px）；确认类对话框 `max-width: 320px / 360px` |
-| 动作面板 `.sheet.sheet-dock` | 复用底部 sheet 视觉；`.dock-group-card` 卡片 + `.dock-row` / `.dock-option` 行；危险项 `.dock-row.danger` 用危险色；带 `--keel-safe-bottom` 底部内边距 |
+| 动作面板 `.sheet.sheet-dock` | 复用底部 sheet 视觉；`.dock-group-card` 卡片 + `.dock-row` / `.dock-option` 行；危险项 `.dock-row.danger` 用危险色；带 `--keel-safe-bottom` 底部内边距。`+` 菜单 `.sheet.sheet-dock.new-chat-menu`（2027-01-02）：`.sheet-wrap[role="dialog"]` 遮罩点击（仅 `target === currentTarget`）关闭，`.sheet-head` 标题 `New chat` + 右侧关闭 `.ghost[data-native-close]`，选项列表 `.dock-group.new-chat-menu-list[role="menu"]` 两个 `button.dock-option.new-chat-menu-option[role="menuitem"]`（我的信息 / 添加对方，图标 20px 描边 `--accent-ink`，微调限定 `.new-chat-menu` 作用域）；桌面 ≥900px 居中卡片（`max-width: 480px`、16px 圆角、`--border-control` 描边、`margin: 0 auto 24px`） |
 
 - 任何弹层必须挂到页面/视口的顶层，不能被 tab 栏覆盖仍可点；焦点管理用 `dialogFocus.ts`，返回/返回键顺序为「对话框 → 子页 → 根 tab → 退出」。
 - 模态遮罩不可透点，点击遮罩关闭规则按交互文档执行；破坏性确认默认焦点在取消。
@@ -429,7 +433,7 @@
 
 ### 6.8 空状态、提示与徽标
 
-- 空状态：居中，主标题 17px 600、说明 17px、操作区 `.empty-actions` 宽 `max-width: 260px`、纵向 `gap: 10px`；按钮 `.empty-cta` 用 `.primary`/`.secondary`。Chats 空态只给 New chat，不放地址/二维码。
+- 空状态：居中，主标题 17px 600、说明 17px、操作区 `.empty-actions` 宽 `max-width: 260px`、纵向 `gap: 10px`；按钮 `.empty-cta` 用 `.primary`/`.secondary`。Chats 空态主按钮「添加对方」+ 次按钮「我的信息」（2027-01-02 起），不放地址/二维码。
 - 顶部通知条 `.network-notice`：`--surface-2` 底、`--line-strong` 下边、13px muted；与连接横幅同样位于 Web 页头下方，页头预留 61px 底部内边距（44px 按钮 + 16px 内边距 + 1px 边）。
 - Toast / inline 反馈：导出页 `.export-toast` 用 `--accent-dim` 底 + `--accent-border`（失败用危险 token）；错误文案 `--danger-ink`，成功/进行文案 `--accent-ink`。
 - 徽标 `.badge`：胶囊、11px 600 大写、`--line-strong` 边 + `--surface-2` 或透明底；`.badge.signal` 用 `--accent-ink` 描边文字；请求入口 `.request-banner .badge` 固定 `min-width: 24px; height: 24px; padding: 0 6px`、13px/600、`letter-spacing: 0`，`--warning` 实底无边框 + 白色数字（浅色对比度 3.65:1，属有意例外，见 §8.3），单位数保持正圆、多位数自然变胶囊，位于横幅右侧，其后保留独立的 `›` 箭头 `.request-chevron`（20px、`--text-muted`、无「查看」文字）；`.badge.pending` 用 `--accent-dim`；`.badge.expired` 用 muted。
@@ -467,12 +471,13 @@
 - **抄写确认 `.confirm-block` / `.confirm-row`**：区块 `margin-bottom: 12px`、提示 `.tiny` `margin-bottom: 8px`；`.confirm-row` 2 列等宽 `gap: 12px`、`margin: 8px 0 16px`；选项 `.word` `min-height: 44px`（Android `48px`）、`border: 0`、11px 圆角、15px、`--confirm-option-bg` 底；选中 `.selected` 用 `--confirm-option-selected-bg`（`#54EFD1`）+ `--on-accent` 字。
 - **导入短语**：lede “Paste or type your recovery phrase.”；`#keel-import-words` 默认 `rows={2}`（两行）、随内容自适应增高、无聚焦环（见 §6.4）；点击字段弹出原生粘贴卡（见 §6.4、§9），粘贴仍走受控 textarea 的 `onChange`；不设自定义 Paste 按钮；词数 helper 三态（空 / 非法计数 / 合法 `12 words ✓`）与 `role="alert"` 错误行保持原逻辑。
 
-### 6.13 新建聊天页（New chat）
+### 6.13 新建聊天页（添加对方 / Add someone）与我的信息页（My info）
 
-- **整体**：全屏子页（页头返回 + 标题 `New chat`，隐藏底部 tab），`.new-chat` 纵向 `gap: 16px`。两步字段（地址 → 首条消息），但**无步骤条 / lede / 副标题 / Paste 按钮**；Step 1 地址框无可见 label 与 Required，仅 `aria-label` 与占位文案（见 §6.4）。
+- **整体（2027-01-02 入口收敛）**：全屏子页（页头返回 + 标题随步骤变化：Step 1 `Add someone` /「添加对方」、Step 2 `Send request` /「发送请求」，隐藏底部 tab），`.new-chat` 纵向 `gap: 16px`。两步字段（地址 → 首条消息），但**无步骤条 / lede / 副标题 / Paste 按钮**；Step 1 地址框无可见 label 与 Required，仅 `aria-label` 与占位文案（见 §6.4）。入口：Chats 页头 `+` 菜单选「添加对方」、Chats 空态主按钮「添加对方」、消息链接预填；Chats 页头原左侧分享图标已删除（`chats-share` 不存在）。
 - **Step 1 地址输入容器 `.new-chat-address-field`**：`--input-bg` 底、6px 圆角、`display: flex; align-items: center; gap: 8px; padding-right: 2px`；左侧多行自适应 `textarea#keel-new-address`（`rows={1}`、`enterKeyHint="next"`、透明无底、无聚焦环、`word-break: break-all`、剥除粘贴换行；见 §6.4），右侧内嵌主按钮 `.primary.new-chat-next`（`width: auto; height/min-height: 43px; padding: 0 12px; border-radius: 6px; font-size: 14px; white-space: nowrap`，空地址或查询中禁用；查询中显示 `Checking address…` /「正在检查地址…」，否则 `Next` /「下一步」）。地址 helper 与错误共用字段下同一槽位（错误 `role="alert"`、`aria-invalid` / `aria-describedby`）。Enter 等价点击 Next（忽略 IME 组字）；点击字段在 iOS / Android 弹出原生粘贴卡（见 §9）。
 - **扫码入口 `.new-chat-scan`**：位于地址行下方独立整行的列表行按钮——`min-height: 80px`、`margin: 8px 0 32px`、`padding: 18px 14px 18px 10px`、`1px solid var(--line)`、14px 圆角、`--surface` 底、`:active` `--surface-2`、禁用 `opacity: 0.55`；左侧 `.new-chat-scan-icon` 28×28 盒内 26px `ScanFrameIcon`（`--accent-ink`、描边 1.8 圆头），中间 `.new-chat-scan-title` 16px/600 `--text` + `.new-chat-scan-sub` 13px `--text-muted`（`gap: 2px`），右侧 `.new-chat-scan-chevron` `›` 20px `--accent-ink`；仅 `scanEntryAvailable` 时渲染，查询中禁用。
-- **本人分享区 `.new-chat-share-block`**：居中纵向 `gap: 8px`；提示 `.new-chat-share-prompt` 15px/600 `--text`；说明 `.new-chat-share-hint` 见 `.hint`（`max-width: 280px`）。`.new-chat-share-card` 无边框/无底色/无圆角，纵向居中 `gap: 10px`：220×220 本人二维码 `.qr-frame.new-chat-share-qr`（透明底、二维码模块 `fill: var(--text)`）、标题 `.new-chat-share-title` 15px/600（`My Keel address` /「我的 Keel 地址」）、可选中完整地址 `.new-chat-share-address.mono`（13px、`word-break: break-all`、居中、`user-select: text`）、全宽 `.secondary.new-chat-copy`（`min-height: 44px`、15px，文案 `Copy` /「复制」），其下 `.new-chat-copy-notice` `role="status"` 反馈（复用 `copyAddressText` 的成功/失败文案）。
+- **Step 1 本人地址拦截 `.new-chat-self`（2027-01-02；替代原页内分享区 `.new-chat-share-block`）**：输入为本人地址时 Next 不查询、不前进；字段下方渲染 `div.new-chat-self[role="alert"]#keel-new-address-self`——纵向 `align-items: flex-start`、`gap: 2px`、`padding: 10px 12px`、`1px solid var(--line)`、12px 圆角、`--surface-2` 底；说明 `.new-chat-self-text` 14px/1.55 `--text-body`（`newChat.ownAddress`：`This is your own Keel address. Share it so others can add you.` /「这是你的 Keel 地址，请分享给朋友，让他们添加你。」）；动作按钮 `.new-chat-self-action`（15px/600 `--accent-ink`、无边框无底色、`min-height: 44px`、`padding: 0 2px`、文案 `View my info` /「查看我的信息」）调用 `onViewMyInfo` → `pushShareAddressPage`（压栈，返回后保留草稿）。输入变更即清除拦截态；不置 `aria-invalid`。原 `.new-chat-share-*` 样式、`ShareAddressCard.tsx` 与 `newChat.sharePrompt` / `newChat.shareHint` 文案键已删除。
+- **我的信息页 `.page.my-info-page`（2027-01-02；`ShareAddressScreen.tsx` 演进，原 Share your address 子页）**：全屏子页（`.chats-head` 返回箭头 + 标题 `My info` /「我的信息」）；页面底 `--share-address-bg`（深色 `#0b1220` / 浅色 `#F7F9F8`；`.keel-app:has(.my-info-page)` 同步）。内容 `.content.my-info` 纵向居中 `gap: 16px`、`padding: 16px 16px 32px`；卡片 `.my-info-card`（`width: 100%`、`max-width: 340px`、`padding: 20px 16px`、`gap: 8px`、`1px solid var(--line)`、16px 圆角、`--surface` 底）内含：56px 圆头像 `.my-info-avatar`（`1px solid var(--line-strong)`）、昵称 `.my-info-name` 17px/600（`peerTitle(profile?.nickname, ownAddress)`）、标签 `.my-info-label` 12px `--text-muted`（`My Keel address` /「我的 Keel 地址」）、完整地址 `.my-info-address.mono`（`--input-bg` 底、8px 圆角、`padding: 8px 10px`、13px/1.55、`word-break: break-all`、`user-select: text`，**以 `displayAddress(ownAddress)` 大写显示**，复制仍用规范小写 `ownAddress`）、220×220 二维码 `.qr-frame.my-info-qr`（透明底、`aria-hidden`、模块 `fill: var(--text)`、`<AddressQr value={ownAddress} />`）、说明 `.my-info-lede`（13px/1.55 `--text-muted`、`max-width: 260px`，`shareAddress.lede`）。动作区 `.my-info-actions` 纵向 `gap: 10px`、`max-width: 340px`：主按钮 `button.primary`「复制地址 / Copy address」+ 次按钮 `button.secondary`「保存二维码 / Save QR」，`min-height: 48px`、允许折行（`white-space: normal; overflow-wrap: anywhere`）；状态行 `.my-info-status[role="status"][aria-live="polite"]`（`min-height: 18px`、13px/1.5 `--text-body`、居中）。加载态 `.hint.my-info-loading[role="status"]`（`profile.loading`）。**无扫码入口、无三枚圆形按钮、无分享图标**。
 - **Step 2 收件人摘要 `.new-chat-recipient`**：`min-height: 56px`、`padding: 10px 12px 10px 14px`、`1px solid var(--line)`、12px 圆角、`--surface` 底、`gap: 12px`；左列 `.new-chat-recipient-text`：`To` 12px `--text-muted` + `shortAddress(resolvedAddress)` 15px/600 单行省略；右侧 `.new-chat-edit` 文本按钮 15px/600 `--accent-ink`、`min-height: 44px`。`First message` 字段保留可见 label + Required、请求语义说明 `.new-chat-note`、`Send request` 主按钮与 `min-height: 18px` 提示槽（空态显示 `sendHint`，有内容时隐藏但保留占位）；首条消息超限提示走 `.composer-limit`。
 
 ### 6.14 修改密码页（Change password）
@@ -610,13 +615,16 @@
 
 | 测试 | 守护内容 |
 |---|---|
-| `packages/ui/test/contrast.test.ts` | 深色 legacy token 不变；浅色 token 与批准值一致；首帧兜底块与浅色块一致；非固定规则只用语义 token 且无硬编码色；固定暗面 token 不翻转且满足 AA；`packages/ui/src` 硬编码色白名单 |
+| `packages/ui/test/contrast.test.ts` | 深色 legacy token 不变；浅色 token 与批准值一致；首帧兜底块与浅色块一致；非固定规则只用语义 token 且无硬编码色（含 `.new-chat-self` / `.my-info-card` 等 2027-01-02 新增规则）；固定暗面 token 不翻转且满足 AA；`packages/ui/src` 硬编码色白名单 |
 | `packages/ui/test/theme.test.ts` | `system/light/dark` 偏好解析、`data-theme` 写入、存储异常回退 |
 | `packages/ui/test/themeBootstrap.test.ts` | 三处 HTML 首帧脚本一致；`APPEARANCE_SETTING_ENABLED` / `keel_appearance_enabled` / iOS 静态项同步；关闭分支钉深色 |
 | `packages/ui/test/systemBars.test.ts` | 主题与固定暗面层合成系统栏 `{ dark }` 的优先级 |
 | `packages/ui/test/lockScreenLayout.test.ts` | 锁定页图标 55×92、标题 22px、表单 302px、输入框复用全局无边框 6px 填充样式并叠加锁定页覆盖、解锁按钮为全局 `.primary`（6px 圆角）、键盘布局、中文文案 |
 | `packages/ui/test/globalControlsStyle.test.ts` | 全局输入框/文本域无边框、6px 圆角、浅色 `#EDEEEF` 底与聚焦内嵌环；`.profile-input` 同规则；`.primary` / `.secondary` / 桌面 `.tabbar-new` 6px 圆角 |
-| `packages/ui/test/layoutRedesign.test.ts` | 2 tab 布局、页头无返回/标题居中、44px 命中区与 130% 字号、浅色栏背景纯白、桌面侧栏 220px、设置分组与字号/行高、返回顺序；新建聊天页最终稿（无步骤条/Paste/label、多行自适应地址框 + 内嵌 Next、扫码行、分享卡二维码/地址/复制、Step 2 收件人摘要）；首启顶栏返回/步骤号/进度条/品牌顺序、助记词 `.word-grid` 与 `.confirm-row .word` 选中态 token |
+| `packages/ui/test/layoutRedesign.test.ts` | 2 tab 布局、页头无返回/标题居中、44px 命中区与 130% 字号、浅色栏背景纯白、桌面侧栏 220px、设置分组与字号/行高、返回顺序；新建聊天页最终稿（无步骤条/Paste/label、多行自适应地址框 + 内嵌 Next、扫码行、Step 2 收件人摘要）；2027-01-02 入口收敛（Chats 页头无 `chats-share` 且无 `.chats-share` 样式、空态主「添加对方」+ 次「我的信息」、无 `ShareAddressCard`、`.new-chat-self` 拦截块、`.new-chat-menu` 作用域微调、`+` 菜单 `aria-controls="chats-new-menu"`、`pushShareAddressPage`）；首启顶栏返回/步骤号/进度条/品牌顺序、助记词 `.word-grid` 与 `.confirm-row .word` 选中态 token |
+| `packages/ui/test/shareAddress.test.ts` | 我的信息页（`.page.my-info-page` / `.content.my-info` / `.my-info-card` / `.my-info-address.mono` 以 `displayAddress(ownAddress)` 大写显示、220 `.my-info-qr`、复制地址 primary + 保存二维码 secondary、`.my-info-status`、无扫码）；`+` 菜单（`.sheet-wrap[role="dialog"]` + `role="menu"` / `button[role="menuitem"]`、关闭 `.ghost[data-native-close]`、`modalOpen = rootModalOpen || newChatMenuOpen`、遮罩点击关闭）；添加对方页本人地址拦截（`.new-chat-self[role="alert"]` + `onViewMyInfo` → `pushShareAddressPage`）；`ShareAddressCard` 已从新建聊天页移除、旧分享/扫码/焦点挂载 plumbing 已退役 |
+| `packages/ui/test/backRouter.test.ts` | `pushShareAddressPage` 将 `shareAddress` 压栈且不重置下层（Add someone / Settings 上叠加、栈顶已是 `shareAddress` 时幂等返回原引用） |
+| `packages/ui/test/appTabs.test.ts`、`nativeChrome.test.ts` | `+` 菜单接线与 `displayAddress` 用法；Chats 页头无 `className="icon-btn chats-share"`、`.sheet-wrap [data-native-close]` 原生关闭协议覆盖 `+` 菜单 |
 | `packages/ui/test/messageMenu.test.ts` | 消息长按浮动菜单几何（宽 104 / gap 4 / margin 12、优先气泡上方、顶部放下方、越界夹紧、缺锚点居中）与样式（玻璃卡片 22px 圆角、48px Copy 行、无标题/时间头、仅 Copy 一项） |
 | `packages/ui/test/mediaBubble.test.ts` | 图片气泡 `.msg-media` 150×200 上限、纯图自己气泡透明无内边距、发送中 150px 骨架 |
 | `packages/ui/test/iosPasteMenu.test.ts`、`client/android/src/platform.test.ts`、`client/android/src-tauri/gen/android/app/src/test/java/com/huaxia/keel/KeelPasteMenuTest.kt` | 共享 `usePasteMenu`（新建聊天地址 + 首启导入短语接线、程序化聚焦静默、光标框镜像定位）、iOS `UIEditMenuInteraction`/iOS 15 受控回退与目标令牌校验、Android 原生粘贴卡定位与目标校验 |
@@ -731,3 +739,4 @@ cd client/android/scripts/acceptance && KEEL_SERIAL=emulator-5554 ./run.sh 01
 | 2026-12-31 | 修订 55 | 发送图片确认 sheet 高度改为内容自适应（真机反馈近全高太遮挡）：`.sheet.media-draft-sheet` 去掉 `min-height: 100%` / `max-height: none`，改为 `max-height: 100%`，高度随标题/预览/按钮内容贴底；同步 `mediaDraftSheet.test.ts`、`ui.md` §2.15 与本文 §6.7 | `packages/ui/src/styles.css`、`packages/ui/test/mediaDraftSheet.test.ts`、`docs/design/ui.md`、本文 |
 | 2026-12-31 | 修订 56 | 发送图片确认 sheet「发送」按钮改用应用主色：`.media-draft-send` 背景 `var(--accent)`、文字 `var(--on-accent)`（与 `.primary` 一致），移除专用绿色 token `--media-send-bg` / `--media-send-ink` 与 §8.3 对比度例外；同步 `mediaDraftSheet.test.ts`、`contrast.test.ts`、`ui.md` §2.15 与本文 §3.2、§3.4、§6.7、§8.3 | `packages/ui/src/styles.css`、`packages/ui/test/mediaDraftSheet.test.ts`、`packages/ui/test/contrast.test.ts`、`docs/design/ui.md`、本文 |
 | 2026-12-31 | 修订 57 | **应用内相册选择器（参考微信「最近项目」截图）**：新增 `PhotoPickerSheet`（`packages/ui/src/PhotoPickerSheet.tsx`、`photoPicker.ts`）：底部弹层 `.sheet-wrap.photo-picker-wrap` + `.sheet.photo-picker-sheet`（高 `min(86%, 780px)`、radius 20 20 0 0）；头部 3 列网格（关闭 X / 居中标题 / 相册切换 + 全屏图标），全屏 `.fullscreen` 展开整个弹层为 100% 高并隐藏全屏图标；4 列方形缩略图网格（gap 2px、分页 60、滚动加载）；右上圆圈 `.photo-picker-check-btn` 为唯一选择开关（选中 `--accent` 圆 + 白勾 + 左上序号），点击图片本体打开单张大图预览 `.photo-picker-preview`（全屏黑底、左右滑动浏览当前相册全部照片、底部切换选中/原图/发送）；底栏 `.photo-picker-foot` 1fr auto 1fr：`预览 (N)` / 原图单选 / `.photo-picker-send`（`--accent` 底 `--on-accent` 字，未选禁用 `--surface-2` / `--text-faint`）；相册列表 `.photo-picker-albums`（最近项目 + 设备相册名称/数量）；权限拒绝态 `.photo-picker-status` + 打开设置/重试；全部语义 token、无硬编码颜色。`MediaAdapter` 新增可选 `libraryAlbums/libraryPhotos/libraryPreview/libraryImport`，`imageToJpeg(path, {original})` 与 `OutboxItem.original` 透传原图；`ChatScreen` 在 `supportsLibraryPicker` 时「相册」入口改开本选择器，否则回退系统选择器；`devMediaAdapter` 提供合成相册供 dev 预览；同步 `photoPicker.test.ts` 与 `docs/design/ui.md` Attach photo 节 | `packages/ui/src/PhotoPickerSheet.tsx`、`packages/ui/src/photoPicker.ts`、`packages/ui/src/media.ts`、`packages/ui/src/ChatScreen.tsx`、`packages/ui/src/sendQueue.ts`、`packages/ui/src/i18n.ts`、`packages/ui/src/styles.css`、`packages/ui/src/devMediaAdapter.ts`、`packages/ui/test/photoPicker.test.ts`、本文 |
+| 2027-01-02 | 修订 58 | **新建聊天入口收敛与我的信息页**（拆分/替换修订 38 的页内分享区块部分；编号 58，因修订 43 已用于警告色拆分且 44–57 已占用）：Chats 页头分享图标删除（`chats-share` 样式与 `data-native-action="share"` 移除）；`+` 菜单 `.sheet.sheet-dock.new-chat-menu`（`.sheet-wrap[role="dialog"][aria-modal="true"]` + `.sheet-head` 标题 `New chat` + 关闭 `.ghost[data-native-close]` + `.dock-group.new-chat-menu-list[role="menu"]` 两个 `button.dock-option.new-chat-menu-option[role="menuitem"]`：我的信息 / 添加对方；遮罩点击关闭；桌面居中卡片 `max-width: 480px`；微调限定 `.new-chat-menu` 作用域，不污染 Attach dock）；Chats 空态主「添加对方」+ 次「我的信息」；「添加对方」页标题 step-aware（Step 1 `Add someone` / Step 2 `Send request`）、地址框 `aria-label` 改为 `Their Keel address` /「对方的 Keel 地址」、删除页内 `.new-chat-share-block` 与 `ShareAddressCard.tsx`、新增本人地址拦截 `.new-chat-self`（`role="alert"`、动作「查看我的信息」→ `pushShareAddressPage` 保留草稿）；「我的信息」页 `.page.my-info-page` / `.content.my-info` / `.my-info-card`（56 头像、17px/600 昵称、`displayAddress` 大写地址、220 QR、说明）、动作区「复制地址」primary +「保存二维码」secondary（48px）、`.my-info-status`、无扫码；i18n 新增 `chats.myInfo` / `chats.myInfoDesc` / `chats.addSomeone` / `chats.addSomeoneDesc` / `shareAddress.addressLabel` / `shareAddress.copyAddress` / `shareAddress.lede` / `newChat.ownAddress` / `newChat.viewMyInfo`，改值 `chats.emptyBody` / `shareAddress.title` / `newChat.title` / `newChat.addressLabel`，删除 `chats.shareAddress` / `shareAddress.copy` / `shareAddress.scan` / `newChat.sharePrompt` / `newChat.shareHint`。更新 §3.2、§4.2、§5.1、§5.2、§6.4、§6.6、§6.13、§11 | `packages/ui/src/AppTabs.tsx`、`packages/ui/src/ChatsScreen.tsx`、`packages/ui/src/NewChatScreen.tsx`、`packages/ui/src/ShareAddressScreen.tsx`、`packages/ui/src/ShareAddressCard.tsx`（删除）、`packages/ui/src/backRouter.ts`、`packages/ui/src/i18n.ts`、`packages/ui/src/styles.css`、`packages/ui/test/shareAddress.test.ts`、`packages/ui/test/layoutRedesign.test.ts`、`packages/ui/test/appTabs.test.ts`、`packages/ui/test/nativeChrome.test.ts`、`packages/ui/test/contrast.test.ts`、`packages/ui/test/backRouter.test.ts`、`docs/design/ui.md`、本文 |

@@ -8,6 +8,13 @@
 >
 > **状态口径**：本文是设计基线；实现状态以 [§13 交付状态](#13-交付状态) 为准。设置 S1–S6、账号页与预置头像、修改密码、存储与数据、关于页已按设计落地；会员页当前落码仍为旧的一次性展示态；本批高保真收尾仅把会员页 UI 文案/结构收敛到自动续订订阅口径（`canPurchase=false`，不接 StoreKit/Play Billing/真实商品价格，Manage subscription 占位，接线归 IAP 批），Paywall 文案同批按自动续订口径更新（原型不演示 Paywall，C-8 维持）；扫码、会话内举报、权限中心/通知设置 IA 收敛（2026-12-20）、导出等未实现项在 §13 单独标注，不按完成计。
 >
+> **2027-01-02 新建聊天改造同步（入口收敛 + 我的信息页；视觉数值与组件外观以 [ui-style-guide.md](ui-style-guide.md) 修订 58 为准；实现 `04e5c4d`，已过独立评审；覆盖下条 2026-12-30 同步中新建聊天页的旧口径——地址框 `aria-label` 为 `My Keel address`、页内本人分享卡）**：
+> - **入口收敛**：Chats 页头左侧分享图标（`.chats-share` / `data-native-action="share"` / `Share your address`）删除；页头右侧 `+`（`data-native-action="newChat"`，`aria-label` 仍为 `New chat` /「新建聊天」，新增 `aria-haspopup="dialog"` / `aria-controls="chats-new-menu"` / `aria-expanded`）成为唯一新建入口，点击弹出 `+` 菜单：`.sheet-wrap[role="dialog"][aria-modal="true"][aria-labelledby="chats-new-menu-title"]#chats-new-menu` > `.sheet.sheet-dock.new-chat-menu`（handle 36×4 + 标题 `h2#chats-new-menu-title` `New chat` /「新建聊天」+ 关闭 ghost `data-native-close`）内 `.dock-group.new-chat-menu-list[role="menu"]` 两个 `button.dock-option.new-chat-menu-option[role="menuitem"]`——「我的信息 / My info」（上，二维码图标，说明 `Show your QR code or copy your address so others can add you` /「出示二维码或复制地址，让别人添加你」）与「添加对方 / Add someone」（下，人物加号图标，说明 `Enter an address or scan their QR code` /「输入地址或扫描对方的二维码」）。菜单状态在 `AppTabs`（`newChatMenuOpen`），桌面侧栏 `New chat` 主按钮弹同一菜单（桌面为居中底部卡片 `max-width: 480px`、圆角 16、四周描边、`margin-bottom: 24px`）；消息链接预填与深链仍直接进「添加对方」Step 1，不弹菜单。遮罩点击关闭为新增实现（`.sheet-wrap` `onClick` 仅 `event.target === event.currentTarget` 时关闭）；`Escape` / 系统返回先关菜单并回焦触发元素；`useDialogFocus` + `useMenuKeyboard`（`[role="menuitem"]`）提供初始焦点（首项我的信息）、Tab 陷阱、roving tabindex 与 ↑/↓/Home/End；菜单开合并入 `modalOpen` 使底层 `inert`（`.sheet-wrap` 本身不会 inert；`ChatsScreen` 传 `newChatMenuOpen`，`AppTabs` `modalOpen = rootModalOpen || newChatMenuOpen`）。`.new-chat-menu` 内对 `.dock-option` / `.dock-icon` 的微调（padding 12、文字左对齐、图标 `--accent-ink` 20px、`.sub` 行高 1.4、列表 gap 10）限定作用域，不改全局 `.dock-option` / `.dock-icon`（Attach 弹层共用）。
+> - **Chats 空态**：主按钮 `Add someone` /「添加对方」（primary，直接进「添加对方」Step 1）+ 次按钮 `My info` /「我的信息」（secondary，直接进我的信息页）；说明 `chats.emptyBody` 改为「新聊天以消息请求开始。添加对方开始聊天，或分享你的地址让别人添加你。/ New chats start as a message request. Add someone to start one, or share your address so others can add you.」；空态仍不展示完整地址或二维码。
+> - **「我的信息 / My info」页**（原 `ShareAddressScreen` 演进，Chats 栈内全屏子页，复用 `shareAddress` kind，隐藏底部 tab，支持系统返回与 iOS 左缘滑动返回）：页头返回 + 标题 `t.shareAddress.title`（`My info` /「我的信息」）；`.content.my-info` 居中纵向（gap 16、padding 16 16 32）：`.my-info-card`（宽 100% / max 340、`--surface` 底 + `--line` 边、16px 圆角、padding 20 16）内头像 56（`profileGet` 失败或 id 0 回退默认派生头像）+ 昵称（`peerTitle(profile?.nickname, ownAddress)`，无昵称回退短地址）+「我的 Keel 地址 / My Keel address」标签（`shareAddress.addressLabel`，12px）+ 可选中完整地址块 `.my-info-address.mono`（`--input-bg` 底、8px 圆角、`word-break: break-all`、`displayAddress(ownAddress)` **大写显示**，复制仍写规范小写 `kl1…`）+ 220×220 二维码（`.qr-frame.my-info-qr`，透明底、模块 `fill: var(--text)`、`aria-hidden`）+ 说明 `shareAddress.lede`（「让别人扫描二维码或复制你的地址，向你发送消息请求。/ Others can scan this QR code or copy your address to send you a message request.」）；卡下主按钮 `Copy address` /「复制地址」+ 次按钮 `Save QR` /「保存二维码」（48px 全宽、gap 10）+ `role="status" aria-live="polite"` 状态行（`min-height: 18px`；复制成功/失败复用 `settings.address.copied/copyFailed`，保存成功/失败 `shareAddress.saved/saveFailed`，2400ms 清空）；**移除扫码动作**（无 `onScanRequest`、无三枚圆形悬浮按钮）；`ownAddress` 未就绪显示 `profile.loading`「正在加载资料… / Loading profile…」加载行并禁用两按钮；`profileGet` 失败静默回退、不阻塞地址/二维码。完整地址展示面见 §2.12。
+> - **「添加对方 / Add someone」页**（原 `NewChatScreen` 演进）：Step 1 标题 `Add someone` /「添加对方」（`newChat.title`），Step 2 标题 `Send request` /「发送请求」（复用 `newChat.sendRequest`）；Step 1 保留地址框（`aria-label` 改为目标导向的 `Their Keel address` /「对方的 Keel 地址」= `newChat.addressLabel`，原「我的 Keel 地址」语义与输入目标相反）与扫码整行入口；**删除页内本人分享卡**（`ShareAddressCard.tsx` 已删除、`.new-chat-share-*` 样式与 `newChat.sharePrompt/shareHint` 键删除）；**新增本人地址拦截**：`goNext()` 在 `directoryLookup` 之前以 `normalizePeerAddress` 比较（`ownAddress` 未就绪时不拦截），等于本人地址时不发请求、不进 Step 2，字段下槽位显示 `.new-chat-self[role="alert"]#keel-new-address-self`（`--surface-2` 底 + `--line` 边、12px 圆角、padding 10 12：提示 `newChat.ownAddress`「这是你的 Keel 地址，请分享给朋友，让他们添加你。/ This is your own Keel address. Share it so others can add you.」+ 文本按钮 `newChat.viewMyInfo`「查看我的信息 / View my info」›，`--accent-ink` 15/600、`min-height: 44px`），点击经 `pushShareAddressPage` 压栈「我的信息」页（不重置 Chats 栈），返回回到 Step 1 并保留已输入地址与拦截提示；拦截态不置 `aria-invalid`、`aria-describedby` 指向 `keel-new-address-self`，输入变化即清除并回默认 helper。其余校验、Step 2、请求语义与成功路径不变。
+> - 新键：`chats.myInfo` / `chats.myInfoDesc` / `chats.addSomeone` / `chats.addSomeoneDesc` / `shareAddress.addressLabel` / `shareAddress.copyAddress` / `shareAddress.lede` / `newChat.ownAddress` / `newChat.viewMyInfo`；改值：`chats.emptyBody`、`shareAddress.title`、`newChat.title`、`newChat.addressLabel`；废弃：`chats.shareAddress`、`shareAddress.copy`、`shareAddress.scan`、`newChat.sharePrompt`、`newChat.shareHint`。完整规格、原型与文案见 [new-chat-redesign-hifi-20270102.md](new-chat-redesign-hifi-20270102.md) / [.html](new-chat-redesign-hifi-20270102.html) / [new-chat-redesign-copy-20270102.md](new-chat-redesign-copy-20270102.md)。
+>
 > **2026-12-30 UI 规范同步（视觉数值与组件外观以 [ui-style-guide.md](ui-style-guide.md) 修订 38–42 为准；覆盖旧的四步说明中已过时口径：新建聊天页步骤条/Paste 按钮/跳账号页分享、消息长按菜单底部 sheet、导入短语固定高度、修改密码页 Cancel 等）**：
 > - **新建聊天页（CH-03，2026-12-28 改版落地）**：仍分 Step 1 地址 → Step 2 首条消息，但**无步骤条 / lede / 副标题 / Paste 按钮**。Step 1 地址框改为多行自适应 `textarea#keel-new-address`（`rows={1}`、高度随内容增长、粘贴自动剥除换行、Enter 前进并忽略 IME 组字；无可见 label/Required，仅 `aria-label` = `My Keel address` /「我的 Keel 地址」与占位 `“Paste to recognize” or enter address` /「「粘贴识别」或手动输入 Keel 地址」），外容器 `.new-chat-address-field`（`--input-bg`、6px 圆角）内嵌「下一步 / Next」主按钮（43px 高、14px、6px 圆角；空地址/查询中禁用，查询中显示 `Checking address…`）。点击地址框在 iOS/Android 弹出原生粘贴卡并锚定光标（见下条）。扫码入口在地址行下方独立整行（`.new-chat-scan`，≥80px 高列表行：26px 扫描图标 + 16px/600 标题 + 13px 副标题 + 20px chevron，仅在扫码能力可用时显示）。「分享你的地址」区块改为**页内直接展示**本人 220×220 二维码、可选中完整地址、全宽复制按钮与 `role="status"` 反馈（不再跳账号页，移除 `onShareAddress`）；§2.12 地址展示面相应放宽为新聊天页本人分享卡。Step 2 收件人摘要（短地址 + Change）、`First message`、`Send request` 与请求语义不变。
 > - **原生粘贴菜单（共享 `usePasteMenu`）**：新建聊天地址框与首启导入短语框点击后由共享 hook 读取光标框并调用 `platform.presentPasteMenu`，在 iOS / Android 原生粘贴卡弹出（iOS 系统 `UIEditMenuInteraction` 紧挨光标下方；Android 自绘原生卡下方优先、空间不足翻上方）；粘贴目标按令牌校验，焦点转移/字段不可编辑/密码字段一律失败关闭；程序化聚焦不弹卡。无自定义 Paste 按钮，剪贴板只在用户点击粘贴项后读取。
@@ -73,9 +80,9 @@
 
 | 维度 | 基线 |
 |---|---|
-| 移动端导航 | 底部 2 个 tab：Chats / Settings（2026-12-16 用户确认）；New chat 为 Chats 页头右上主操作 + 全屏子页；不做第 3 个 tab、不做汉堡菜单、不做二级抽屉 |
-| 桌面端导航 | 左侧栏 2 个目的地（Chats / Settings）+ 顶部 New chat 主操作，内容区单列；不用底部 tab，不改变层级与操作方式 |
-| 页头规则 | 根页（Chats / Settings）无返回箭头；子页（New chat、会话、消息请求、Settings 子页）统一返回 + 标题；原型与共享 UI 一致 |
+| 移动端导航 | 底部 2 个 tab：Chats / Settings（2026-12-16 用户确认）；Chats 页头右侧 `+`（New chat 主操作）打开 `+` 菜单（我的信息 / 添加对方，2027-01-02），两页均为全屏子页；不做第 3 个 tab、不做汉堡菜单、不做二级抽屉 |
+| 桌面端导航 | 左侧栏 2 个目的地（Chats / Settings）+ 顶部 New chat 主操作（弹同一 `+` 菜单），内容区单列；不用底部 tab，不改变层级与操作方式 |
+| 页头规则 | 根页（Chats / Settings）无返回箭头；子页（我的信息、添加对方、会话、消息请求、Settings 子页）统一返回 + 标题；原型与共享 UI 一致 |
 | 层级深度 | 任意任务不超过 3 层：tab 根 → 列表 → 详情/子页 |
 | 关键动作 | 举报地址 3 次点击（会话已打开：`⋯` → Report → 分类；从 Chats 打开会话共 4 次；请求卡从 Chats 4 次 / 已打开 2 次）；拉黑 4 次点击；删除账号 6 次点击 + 密码 |
 | 行内操作 | 会话列表行支持左滑四动作（置顶/未读/折叠/删除）与长按/右键/键盘动作面板，删除必须确认弹层（2026-12-22）；其他列表行只点击进入/切换；消息长按出上下文菜单；不做滑动拉黑或忽略关系 |
@@ -91,28 +98,28 @@
 
 ### 1.1 移动端：2 个 tab 的取舍（2026-12-16 用户确认）
 
-**推荐：2 个 tab —— Chats / Settings；New chat 作为 Chats 根页页头右上主操作。**
+**推荐：2 个 tab —— Chats / Settings；Chats 根页页头右上主操作 `+`（`New chat`）打开「我的信息 / 添加对方」双选项菜单（2027-01-02）。**
 
 | tab | 职责 | 为什么必须在顶层 |
 |---|---|---|
-| Chats | 消息请求入口 + 已接受会话列表；页头提供 Lock now 与 New chat 主操作 | 使用频率最高，必须是应用默认落点；新建会话是 Chats 的从属动作，不是独立目的地 |
+| Chats | 消息请求入口 + 已接受会话列表；页头提供 Lock now 与 `+`（New chat 主操作，打开 `+` 菜单） | 使用频率最高，必须是应用默认落点；新建会话是 Chats 的从属动作，不是独立目的地 |
 | Settings | 账号卡、Membership、General、Security、Help & legal | 安全与合规入口必须稳定可达，不能藏在头像或菜单里 |
 
 - **根因（写入规范，2026-12-16 用户确认）**：New 本质是一次性动作（输入地址与首条消息后即进入会话），不是可反复停留的顶层目的地；把它做成 tab 会让根页/子页返回语义打架（作为根页不应有返回，但新建流程又需要返回 Chats），也占用底部栏、在键盘弹出时与输入区冲突。这是共享 UI `NewChatScreen` 出现“假返回”的结构根因，本次从导航结构上消除，而不是只加隐藏条件。
 - **改版结果**：改为 Chats 页头主操作后，New chat 是 Chats 栈内的**全屏子页**，页头有真实返回箭头，返回与 Android 系统返回都回 Chats；同时“新建会话”在 Chats 首屏仍 1 次点击可达。旧 3-tab 基线（Chats / New / Settings）仅作为当前共享 UI 已落地现状说明（见 §13），不再作为新实现口径；新导航随 0.3.10 布局改版由共享 UI 单写者 Nova 在语音路由共享 UI 之后串行实现。
 - 底部 tab 是**根**，每个 tab 保留自己的导航栈；再次点击当前 tab 回到该 tab 根页（1 次点击）。
 - **根页/子页页头与返回一致性（P0，2026-12-16 生效）**：
-  - 根页（Chats、Settings）页头只有标题与必要操作，**不渲染返回箭头**。Chats 页头左侧为 Share your address（分享地址图标按钮），右侧依次为 Lock now（图标按钮，次级）与 New chat（纯气泡加号图标按钮，无文字/边框/背景，主操作，44×44 热区）；Settings 根页仅标题。
-  - 子页统一为「返回箭头 + 标题（+ 需时的右侧操作）」：会话页 CH-02、消息请求 CH-01、New chat（从 Chats 页头或空态压栈）、Settings 各子页都显示真实返回箭头；返回回上一级。
-  - New chat 不再声明为“根页”。当前共享 UI `NewChatScreen` 在旧 3-tab 下无条件渲染的 ← 属于假返回；0.3.10 布局改版落地后，New chat 作为 Chats 栈内子页保留同位置 ← 作为**真实返回**（指向 Chats），并同步隐藏底部 tab、支持 Android 系统返回。
-  - 原型与共享 UI 必须使用同一套页头结构、图标位置与文案词表（Chats / New chat / Send request / Message requests）；验收清单见 §13.1。
-- **会话页、New chat 与 Settings 子页隐藏 tab（2026-12-22 更新）**：移动端进入会话页 CH-02、New chat 全屏子页或 Settings 子页后隐藏底部 2 个 tab，输入区/底部动作贴近键盘或屏幕底缘；Chats、Settings 根页仍显示 tab，返回根页时恢复选中 tab。桌面端左侧栏不隐藏。代价：会话页 → Settings 由「1 次点 tab」变为「1 次返回 + 1 次点 tab」= 2 次，仍在 3 层约束内。
+  - 根页（Chats、Settings）页头只有标题与必要操作，**不渲染返回箭头**。Chats 页头左侧为空（2027-01-02 起分享图标删除），右侧依次为 Lock now（图标按钮，次级）与 `+`（纯气泡加号图标按钮，无文字/边框/背景，主操作，44×44 热区，点击打开 `+` 菜单：我的信息 / 添加对方）；Settings 根页仅标题。
+  - 子页统一为「返回箭头 + 标题（+ 需时的右侧操作）」：会话页 CH-02、消息请求 CH-01、「我的信息」（`shareAddress`）、「添加对方」（`new`，从 `+` 菜单 / 空态主按钮 / 消息链接预填 / 深链进入）、Settings 各子页都显示真实返回箭头；返回回上一级。
+  - 「添加对方」不再声明为“根页”。当前共享 UI `NewChatScreen` 在旧 3-tab 下无条件渲染的 ← 属于假返回；0.3.10 布局改版落地后，作为 Chats 栈内子页保留同位置 ← 作为**真实返回**（指向 Chats），并同步隐藏底部 tab、支持 Android 系统返回；「我的信息」同（从「添加对方」拦截块进入时返回回 Step 1 并保留草稿，见 §1.3 / §2.1）。
+  - 原型与共享 UI 必须使用同一套页头结构、图标位置与文案词表（Chats / My info / Add someone / Send request / Message requests）；验收清单见 §13.1。
+- **会话页、「我的信息」/「添加对方」与 Settings 子页隐藏 tab（2026-12-22 更新；2027-01-02 入口收敛）**：移动端进入会话页 CH-02、我的信息 / 添加对方全屏子页或 Settings 子页后隐藏底部 2 个 tab，输入区/底部动作贴近键盘或屏幕底缘；Chats、Settings 根页仍显示 tab，返回根页时恢复选中 tab。桌面端左侧栏不隐藏。代价：会话页 → Settings 由「1 次点 tab」变为「1 次返回 + 1 次点 tab」= 2 次，仍在 3 层约束内。
 - 不做汉堡菜单、不做侧滑抽屉、不做 “More” tab、不做第 3 个 tab、不做悬浮按钮。
 - 未读在 Chats tab 与列表行上用点/数字表示；打开会话即清零该行未读。**2026-12-24 覆盖**：iOS 应用图标显示完整未读数字角标（按 Chats `totalUnread` 口径：待处理请求计入、折叠会话排除、手动标未读不计数字；前台/可见本地权威校准 + 后台 NSE 本地账本近似，原始整数不自行封顶；Android 不写角标，见 [push-v1-draft §3.1a](../contract/push-v1-draft.md)）。
 - Chats tab 数字默认包含未读会话与待处理消息请求，不含发送方 Pending（**2026-12-08 已确认**，见 [原型文档](prototype.md) 7.1）；行内数字只表示该会话未读。
 - 消息请求入口固定在会话列表上方，默认仅在待处理请求数 > 0 时显示（**2026-12-08 已确认**）；未接受请求不进入主列表。
 - 会话列表行支持左滑四动作（置顶/未读/折叠/删除）与长按/右键/键盘动作面板（2026-12-22；删除必须确认弹层，左滑/全滑永不直接删除）；不做行内常驻更多按钮、不做搜索或悬浮按钮、不做滑动拉黑/忽略关系。不做下拉刷新；唯一例外是 2026-12-10 Q7：列表下拉只重拉头像/昵称资料缓存，不重拉消息、不改未读、不显示骨架。历史口径（2026-12-21 前）：会话列表只点击进入、不做滑动/长按。
-- **Chats 空态（2026-12-16 用户确认）**：显示 “No conversations yet” + 一句机制说明（New chat 以消息请求开始；也可分享自己的地址让别人找到你）+ 主操作 **New chat**（进入 New chat 子页）；**Share your address** 移至 Chats 页头左侧分享图标按钮（跳转到账号页既有的 Copy / Show QR 入口，返回回到 Chats 根页）。空态不展示完整地址或二维码，不新增地址展示面；完整地址展示面严格口径以 §2.12 / §13.1 #9 为准（账号页、首启 Done 既有例外、联系人页地址卡及消息链接相关表面；2026-12-21 / 2026-12-25）；Chats 空态与 New chat 的地址入口只跳转/唤起账号页现有 Copy / Show QR，不在 New 页放新 Show QR 弹层（见 §2.12、§7）。
+- **Chats 空态（2026-12-16 用户确认；2027-01-02 入口收敛）**：显示 “No conversations yet” + 一句机制说明（新聊天以消息请求开始；添加对方开始聊天，或分享自己的地址让别人添加你）+ 主按钮 **添加对方 / Add someone**（primary，进入「添加对方」Step 1）+ 次按钮 **我的信息 / My info**（secondary，进入「我的信息」页）。Chats 页头左侧分享图标已删除；空态不展示完整地址或二维码，不新增地址展示面；完整地址展示面严格口径以 §2.12 / §13.1 #9 为准（账号页、首启 Done 既有例外、联系人页地址卡、消息链接相关表面及我的信息页；2026-12-21 / 2026-12-25 / 2027-01-02）；本人二维码/地址只在「我的信息」页展示，「添加对方」页内不再有分享卡（见 §2.12、§7）。
 
 #### 1.1.1 底部 tab 与页头操作视觉规格（2026-12-13；2026-12-16 改 2 tab）
 
@@ -122,15 +129,16 @@
 - **底与边界**：非胶囊例外下 tab 栏透明或与页面同底，**不给每个 tab 加卡片底、圆角按钮框、边框或阴影**；若设计确需保留底，只允许整行 ≤8% 提亮的浅底，不加边框与阴影。**Android 窄屏（<900px，实际断点 `@media (max-width: 899.98px)`；桌面 ≥900px）悬浮胶囊例外（Rhea 评审 P3 回填，2026-12-23）**：Android 窄屏使用共享 UI 胶囊底栏（`html.keel-platform-android` + `@media (max-width: 899.98px)`）：`.tabbar` 去顶边（`border-top: 0`）、保持透明并居中，`.tablist` 为宽 `min(280px, 100%)`、圆角 `999px` 的居中悬浮胶囊（1px `--tabbar-glass-border`、`--tabbar-glass-bg`、`backdrop-filter: blur(20px) saturate(1.5)`、阴影），选中项为圆角胶囊浅底（`--tabbar-selected-bg`）；胶囊内 `.tab` 使用紧凑 padding/gap/圆角（`padding: 4px 8px`、`gap: 2px`、`border-radius: 999px`）与选中字重 600，未读徽标为紧凑 16px 高 + 2px `--tabbar-glass-bg` 玻璃 ring（`box-shadow`）；语义、命中区（≥48dp、整块命中）与 aria 规则不变。iOS 使用原生 `UITabBar`（iOS 26+ 为系统 Liquid Glass，iOS 15–25 沿用经典系统栏外观；`html.keel-native-tabs-visible` 隐藏 Web `.tabbar`，桥缺失时回退 Web tab 栏），桌面 ≥900px 保持 220px 左侧栏。**导航栏、tab 栏与页面背景（2026-12-23 更新，原生栏后再次确认）**：浅色主题下页面背景 `--bg` 与栏背景 `--bar-bg` 统一为纯白 `#FFFFFF`（`.chats-head` / `.settings-head` / `.chat-head` / `.export-head` 与 `.tabbar` 使用 `--bar-bg`；Android 窄屏胶囊例外：`.tabbar` 透明，胶囊使用 `--tabbar-glass-*` 玻璃 token，底部 Home Indicator 背景延伸仍用 `--bar-bg`）；iOS 原生栏、启动屏 `LaunchBackground`、窗口/WebView 背景与首帧内联底色同步为 `#FFFFFF`；深色主题 `--bg` / `--bar-bg` 仍为 `#0b1220`。
 - **触控**：每项触控高度 ≥48dp、宽度均分；命中区域覆盖图标 + 标签整块，不局限于字形本身。
 - **未读徽标**：数字徽标压 Chats 图标右上角，99+ 封顶；signal 底 + navy 字，最小 15dp 高；无未读时不渲染徽标。`aria-label` 本地化：en `Chats, N unread`；zh-Hans `聊天，N 条未读`。徽标容器 `aria-hidden`，数字只由 aria-label 读出，不重复播报。
-- **Chats 页头主操作 New chat**：位于页头右侧 Lock now 图标之后（最右）；32×32px 图标按钮（::after 扩至 44×44 热区），无文字、无边框、无背景，仅 18px 气泡加号图标（填充式 currentColor，与相邻 24px 线性导航图标视觉对齐）；`aria-label="New chat"`（zh-Hans「新建聊天」）。与空态主 CTA 是同一动作的两个入口：页头常驻、空态主按钮为实心 primary，二者不形成两个不同动作。
-- **图标按钮**：所有图标按钮（返回、Lock now、会话菜单等）视觉 32×32、热区 ≥44×44，带本地化 `aria-label`；根页不得出现返回图标。Chats 页头左侧 Share your address 为同规格 32×32 图标按钮（24px 线性分享箭头图标，无边框透明底），`aria-label="Share your address"`（zh-Hans「分享你的地址」）。导航栏所有线性 SVG 图标统一为 24×24px、viewBox 24、stroke 1.8（返回、会话菜单三点、分享、锁定；导出页返回同为 24×24px）；实心 New chat 气泡加号用 18px 盒以平衡视觉尺寸。
-- **桌面 ≥900px**：左侧 220px 固定栏，图标 + 文字横排、行高 ≥44px；选中行用浅底（不描边、不加圆角卡片）；顶部品牌区与 New chat 主操作、底部地址块保留；图标保持 24px，不因宽度放大。
-- **行为不变**：每个 tab 独立导航栈；再次点击当前 tab 回该 tab 根页；根页返回即退出（Android 再按一次退出提示，iOS 不拦截）；键盘方向键在 tab 间移动、Home/End 跳首尾、Enter/Space 激活。会话页与 New chat 隐藏底部 tab（见 §1.1），桌面左侧栏不受影响。
+- **Chats 页头主操作 `+`（New chat）**：位于页头右侧 Lock now 图标之后（最右）；32×32px 图标按钮（::after 扩至 44×44 热区），无文字、无边框、无背景，仅 18px 气泡加号图标（填充式 currentColor，与相邻 24px 线性导航图标视觉对齐）；`aria-label="New chat"`（zh-Hans「新建聊天」）、`aria-haspopup="dialog"`、`aria-controls="chats-new-menu"`、`aria-expanded`（菜单开/关同步）。**2027-01-02 起点击打开 `+` 菜单**（`.sheet-dock` 底部弹层，见下条与 §2.1），不再直接进入页面；空态主按钮「添加对方」与 `+` 菜单「添加对方」进入同一页面，不形成两个不同流程。
+- **`+` 菜单（2027-01-02）**：`.sheet-wrap[role="dialog"][aria-modal="true"][aria-labelledby="chats-new-menu-title"]#chats-new-menu`（`--scrim` 遮罩、底对齐、点击遮罩空白处关闭〔新增 `onClick`，仅 `event.target === event.currentTarget`〕）> `.sheet.sheet-dock.new-chat-menu`（`--sheet-bg`、`border-top: 1px solid var(--border-control)`、`20px 20px 0 0` 圆角、`padding: 10px 16px calc(22px + var(--keel-safe-bottom, 0px))`、`max-height: 82%`、`overflow-y: auto`）：`.sheet-handle` 36×4 + `.sheet-head`（`h2` 20px/600 `New chat` /「新建聊天」+ `.ghost` 关闭按钮 `data-native-close`、`aria-label` 同文案、`min-height: 44px`）+ `.dock-group.new-chat-menu-list[role="menu"]`（`gap: 10px`）内两个 `button.dock-option.new-chat-menu-option[role="menuitem"]`（`min-height: 60px`、`padding: 12px`、`gap: 12px`、`1px solid var(--control-border)`、14px 圆角、`--surface` 底；`.dock-icon` 36×36 / 圆角 10 / `--surface-2` 底 / 20px 线性图标 `--accent-ink`；`.grow` 内 `strong` 17/600 `--text` + `.sub` 13px/1.4 `--text-muted`；`.chev` 18px `--text-muted`）。顺序：我的信息（上，二维码图标）/ 添加对方（下，人物加号图标）；实测行高 zh 约 67px（两项 67.4px）、en 首项两行说明约 86px（85.6px）。桌面 ≥900px 为居中底部卡片（`max-width: 480px`、`width: calc(100% - 48px)`、`margin: 0 auto 24px`、16px 圆角、四周 `1px solid var(--border-control)`）。**微调限定在 `.new-chat-menu` 作用域**（`.new-chat-menu .dock-option` / `.new-chat-menu .dock-icon` / `.new-chat-menu .dock-icon svg` / `.new-chat-menu .sub` / `.new-chat-menu-list`），不改全局 `.dock-option` / `.dock-icon`（Attach 弹层共用）。语义与键盘复用 `useDialogFocus` + `useMenuKeyboard`（`[role="menuitem"]`）：初始焦点首项、↑/↓/Home/End 循环（roving tabindex）、Tab 只在关闭与当前选项间循环、Enter/Space 激活、Esc / 系统返回关闭并回焦触发元素；菜单开合并入 `modalOpen` 使底层 `inert`。
+- **图标按钮**：所有图标按钮（返回、Lock now、会话菜单等）视觉 32×32、热区 ≥44×44，带本地化 `aria-label`；根页不得出现返回图标。导航栏所有线性 SVG 图标统一为 24×24px、viewBox 24、stroke 1.8（返回、会话菜单三点、锁定；导出页返回同为 24×24px）；实心 New chat 气泡加号用 18px 盒以平衡视觉尺寸。**2027-01-02 起 Chats 页头左侧不再有分享图标**（原 `Share your address` 按钮、`chats-share` 样式与 `t.chats.shareAddress` 键删除）。
+- **桌面 ≥900px**：左侧 220px 固定栏，图标 + 文字横排、行高 ≥44px；选中行用浅底（不描边、不加圆角卡片）；顶部品牌区与 `New chat` 主操作（点击弹同一 `+` 菜单）、底部地址块保留；图标保持 24px，不因宽度放大。
+- **行为不变**：每个 tab 独立导航栈；再次点击当前 tab 回该 tab 根页；根页返回即退出（Android 再按一次退出提示，iOS 不拦截）；键盘方向键在 tab 间移动、Home/End 跳首尾、Enter/Space 激活。会话页与「我的信息」/「添加对方」隐藏底部 tab（见 §1.1），桌面左侧栏不受影响。
 
 ### 1.2 桌面端：左侧栏
 
-- 左侧栏固定 2 个目的地：Chats / Settings；顶部品牌区，其下为 **New chat** 主操作按钮，底部当前地址。
-- 内容区单列；打开 New chat、会话、设置子页时内容区替换，不弹二级窗口、不做双栏详情；New chat 与各子页在内容区页头显示真实返回箭头。
+- 左侧栏固定 2 个目的地：Chats / Settings；顶部品牌区，其下为 **New chat** 主操作按钮（2027-01-02 起点击弹出与 Chats 页头 `+` 相同的 `+` 菜单，桌面为居中底部卡片），底部当前地址。
+- 内容区单列；打开「我的信息」/「添加对方」、会话、设置子页时内容区替换，不弹二级窗口、不做双栏详情；各子页在内容区页头显示真实返回箭头。
 - 不因窗口变宽而增加新的导航层级；不做顶部菜单栏里的重复入口。
 - 键盘：Tab 顺序跟随视觉顺序；Enter 激活；Esc 关闭弹层/对话框；不要求自定义快捷键。系统标准快捷键（如 Cmd+, 打开设置）可选，不作为唯一入口。
 
@@ -140,18 +148,19 @@
 |---|---|
 | 打开会话 | 进入 Chats tab 的详情层并隐藏底部 tab；返回回到 Chats 列表并恢复 tab |
 | 打开消息请求 | 进入 Chats tab 的请求列表；返回回到 Chats 列表 |
-| 打开 New chat | 从 Chats 页头 New chat 主操作或空态 CTA 进入全屏子页；页头返回 / Android 系统返回回到 Chats；离开后清空未发送的地址与首条消息；不显示底部 tab |
-| 从 New chat 发送请求 | 点击 Send request 后发送首条消息并打开 CH-02（请求待接受，输入区禁用，提示等待接受）；返回回到 Chats 列表，该会话带 `Pending` 徽标；New chat 重置 |
-| 从 Chats 页头左侧分享图标 | 进入账号页既有的地址 Copy / Show QR 入口；从 Chats 页头进入返回 Chats 根页（不回 Settings 根页）。**2026-12-28 改版起**一点：New chat 的分享区块不再跳账号页，改为在页内直接展示本人二维码、可选中地址与复制按钮（见 §2.1） |
+| 打开「添加对方」（原 New chat） | 从 `+` 菜单选「添加对方」、Chats 空态主按钮「添加对方」或消息链接预填 / 深链进入全屏子页（`new` kind）；页头返回 / Android 系统返回回到 Chats；离开后清空未发送的地址与首条消息；不显示底部 tab |
+| 打开「我的信息」 | 从 `+` 菜单选「我的信息」或 Chats 空态次按钮「我的信息」进入全屏子页（`shareAddress` kind，`openShareAddressPage` 重置 Chats 栈，返回回 Chats 列表）；从「添加对方」Step 1 本人地址拦截块「查看我的信息」进入时经 `pushShareAddressPage` 压栈（不重置栈），返回回到「添加对方」Step 1 并保留已输入地址与拦截提示；不显示底部 tab |
+| 从「添加对方」发送请求 | 点击 Send request 后发送首条消息并打开 CH-02（请求待接受，输入区禁用，提示等待接受）；返回回到 Chats 列表，该会话带 `Pending` 徽标；「添加对方」重置 |
+| Chats 页头左侧分享图标 | **2027-01-02 删除**：页头左侧为空；本人二维码 / 地址 / 复制 / 保存二维码改在「我的信息」页（见 §2.1、§2.12）；`+` 菜单是唯一新建入口 |
 | 接受消息请求 | 请求卡片消失，会话进入 Chats；接受后可直接进入会话 |
 | 设置子页 | 返回上一级；设置最深为三级（根 → 账号 → 删除账号；根 → 锁定与密码 → 修改密码） |
 | 弹层/对话框 | 返回/Esc 先关闭最上层弹层；关闭后才触发页面返回 |
 | 根 tab | 移动端系统返回退出应用（Android）或交还系统（iOS）；不拦截根页返回；Chats / Settings 根页顶部均无返回箭头 |
-| 子页统一 | 子页顶部统一显示返回箭头 + 标题（+ 需时的右侧操作），返回回上一级；New chat / 会话页 CH-02 未接受请求等子页返回不留下部分状态 |
+| 子页统一 | 子页顶部统一显示返回箭头 + 标题（+ 需时的右侧操作），返回回上一级；「添加对方」/「我的信息」/ 会话页 CH-02 未接受请求等子页返回不留下部分状态（「我的信息」从「添加对方」拦截块进入时返回保留 Step 1 草稿） |
 | 锁定页 | 返回无效；只能解锁；不自毁密码路径无提示 |
 | 删除账号/不可逆操作 | 操作完成后进入 onboarding；中途返回不执行删除 |
 
-- iOS 左缘滑动返回使用壳侧普通 `UIPanGestureRecognizer` 挂 `WKWebView.window`（delegate 仅放行左缘起点 ≤20pt、单指右向水平占优触摸；仅 D36 允许页 enabled，壳侧单一开关）满足现有阈值后经 guarded `window.__keelEdgeSwipeBack()` 触发共享 UI 现有 history guard + `backRouter`，按 D36 最小范围仅覆盖**会话详情、新建会话、设置子页**，明确排除**媒体查看器和其他横向手势界面**；其余子页以页头返回与系统返回一致为准，不与系统返回冲突。
+- iOS 左缘滑动返回使用壳侧普通 `UIPanGestureRecognizer` 挂 `WKWebView.window`（delegate 仅放行左缘起点 ≤20pt、单指右向水平占优触摸；仅 D36 允许页 enabled，壳侧单一开关）满足现有阈值后经 guarded `window.__keelEdgeSwipeBack()` 触发共享 UI 现有 history guard + `backRouter`，按 D36 最小范围仅覆盖**会话详情、新建会话（添加对方）、我的信息（`shareAddress`）、设置子页**，明确排除**媒体查看器和其他横向手势界面**；其余子页以页头返回与系统返回一致为准，不与系统返回冲突。
 - Android 硬件返回遵循同一顺序：弹层 → 页面 → 根 tab → 退出。
 - 桌面端 Esc 只关闭弹层/对话框；页面返回用左上角返回按钮或浏览器式返回（若外壳提供）。
 - 深度链接：已接受地址直接打开会话；未接受地址打开 New chat 并预填地址；不提供隐藏路由。
@@ -166,9 +175,10 @@
 | Settings 子页 | Chats | 1 次返回 + 1 次点击（tab）= 2 |
 | 举报表单（弹层） | 原会话 | 1 次关闭 |
 | 删除账号页 | Settings | 2 次返回 |
-| Chats 根页 / 空态 | 新建会话（New chat） | 1 次点击（页头主操作或空态 CTA） |
-| Settings 根页 / 子页 | 新建会话（New chat） | 2 次（Chats tab → New chat） / 3 次（返回 → Chats tab → New chat） |
-| Chats 空态 | 分享自己的地址 | 1 次点击（进入账号页 Copy / Show QR） |
+| Chats 根页 | 新建会话（添加对方） | 2 次点击（`+` → 菜单「添加对方」）；空态 1 次点击（主按钮「添加对方」） |
+| Chats 根页 | 查看我的信息 | 2 次点击（`+` → 菜单「我的信息」）；空态 1 次点击（次按钮「我的信息」） |
+| Settings 根页 / 子页 | 新建会话（添加对方） | 3 次（Chats tab → `+` → 「添加对方」） / 4 次（返回 → Chats tab → `+` → 「添加对方」） |
+| Chats 空态 | 查看/分享自己的地址（我的信息） | 1 次点击（次按钮「我的信息」） |
 
 **硬性约束：**任何任务的页面层级不超过 3 层（tab 根 → 列表 → 详情/子页）；不出现“设置 → 安全 → 黑名单 → 详情 → 操作”这类四级路径。弹层不计层，但不得嵌套。
 
@@ -182,20 +192,23 @@
 - 默认从**已解锁、停在 Chats** 开始；从其他页面开始会注明。
 - 每条序列给“到达任务入口”和“完成任务”两个数字，避免把“打开表单”和“提交”混在一起。
 
-### 2.1 添加联系人并发第一条消息（2026-12-17 两步向导；2026-12-28 新建聊天页改版）
+### 2.1 添加联系人并发第一条消息（2026-12-17 两步向导；2026-12-28 新建聊天页改版；2027-01-02 入口收敛：`+` 菜单 + 我的信息页）
 
 | 路径 | 操作序列 | 点击/手势 |
 |---|---|---|
-| 扫码 | Chats → New chat（1）→ 扫描二维码行（1）→ 扫描二维码（手势）→ Next（1）→ 输入首条消息 → Send request（1） | 4 次点击 + 1 次手势 + 输入 |
-| 粘贴 | Chats → New chat（1）→ 点地址框（1，弹原生粘贴卡）→ Paste（1）→ Next（1）→ 输入首条消息 → Send request（1） | 5 次点击 + 输入 |
-| 手动输入 | Chats → New chat（1）→ 输入地址 → Next（1）→ 输入首条消息 → Send request（1） | 3 次点击 + 输入 |
+| 扫码 | Chats → `+`（1）→ 菜单「添加对方」（1）→ 扫描二维码行（1）→ 扫描二维码（手势）→ Next（1）→ 输入首条消息 → Send request（1） | 5 次点击 + 1 次手势 + 输入 |
+| 粘贴 | Chats → `+`（1）→ 菜单「添加对方」（1）→ 点地址框（1，弹原生粘贴卡）→ Paste（1）→ Next（1）→ 输入首条消息 → Send request（1） | 6 次点击 + 输入 |
+| 手动输入 | Chats → `+`（1）→ 菜单「添加对方」（1）→ 输入地址 → Next（1）→ 输入首条消息 → Send request（1） | 4 次点击 + 输入 |
 
-- 入口统一为 Chats 页头 `New chat` 主操作或 Chats 空态 `New chat` 主按钮，进入全屏子页 **CH-03 New chat**；页头返回箭头 + 标题 `New chat`，不显示底部 tab。**两步：Step 1 地址 → Step 2 首条消息**，不增加第三页；**2026-12-28 改版起无步骤条、lede、副标题与地址框可见 label/Required**。返回为 step-aware：Step 2 返回 → Step 1，保留地址与首条消息草稿并清除错误；Step 1 返回 → Chats，清空未发送内容；发送中返回直接离开页面，不自动重发。
-- **Step 1 地址**：无可见 label（仅 `aria-label` = `My Keel address` /「我的 Keel 地址」，`aria-required="true"`）；占位 `“Paste to recognize” or enter address` /「「粘贴识别」或手动输入 Keel 地址」；输入框 id `keel-new-address` 为多行自适应 `textarea`（`rows={1}`、随内容增高、`enterKeyHint="next"`），外容器 `.new-chat-address-field` 用 `--input-bg` 填充、6px 圆角并**内嵌主按钮 `Next` /「下一步」**（位于字段右侧；地址 `trim()` 为空或 busy 时禁用，查询中显示 `Checking address…` 并禁用地址框，见 `ui-style-guide.md` §6.13）。地址 helper 与地址类错误共用字段下同一槽位（错误替换 helper，`role="alert"`，`aria-invalid` / `aria-describedby`，重新输入即清除错误）。**点击地址框在两端弹出原生粘贴卡并锚定光标**（iOS 系统编辑菜单紧挨光标下方；Android 原生卡片下方优先、空间不足翻上方；程序化聚焦不弹卡；见 `ui-style-guide.md` §6.4、§9）；没有独立的 Paste 按钮，也不自动读取剪贴板。粘贴内容中的换行符被剥除；Enter 等价点击 Next（忽略 IME 组字）。旧 CTA 下方提示槽已移除。
+> 从 Chats 空态主按钮「添加对方」直接进入 Step 1 时每条路径少 1 次点击（4 + 手势 / 5 / 3）；桌面侧栏 `New chat` 弹同一 `+` 菜单，点击次数同 `+`。
+
+- 入口：Chats 页头 `+` 菜单选「添加对方」、Chats 空态主按钮「添加对方」，或消息链接预填 / 深链直接进入（不弹菜单）；进入全屏子页 **CH-03 添加对方（Add someone，`new` kind）**，不显示底部 tab。**两步：Step 1 地址 → Step 2 首条消息**，不增加第三页；**2026-12-28 改版起无步骤条、lede、副标题与地址框可见 label/Required**。页头返回箭头 + 标题 step-aware：Step 1 `Add someone` /「添加对方」（`newChat.title`）、Step 2 `Send request` /「发送请求」（复用 `newChat.sendRequest`，2027-01-02）。返回为 step-aware：Step 2 返回 → Step 1，保留地址与首条消息草稿并清除错误；Step 1 返回 → Chats，清空未发送内容；发送中返回直接离开页面，不自动重发。
+- **Step 1 地址**：无可见 label（仅 `aria-label` = `Their Keel address` /「对方的 Keel 地址」=`newChat.addressLabel`，2027-01-02 由「我的 Keel 地址」改为目标导向；`aria-required="true"`）；占位 `“Paste to recognize” or enter address` /「「粘贴识别」或手动输入 Keel 地址」；输入框 id `keel-new-address` 为多行自适应 `textarea`（`rows={1}`、随内容增高、`enterKeyHint="next"`），外容器 `.new-chat-address-field` 用 `--input-bg` 填充、6px 圆角并**内嵌主按钮 `Next` /「下一步」**（位于字段右侧；地址 `trim()` 为空或 busy 时禁用，查询中显示 `Checking address…` 并禁用地址框，见 `ui-style-guide.md` §6.13）。地址 helper 与地址类错误共用字段下同一槽位（错误替换 helper，`role="alert"`，`aria-invalid` / `aria-describedby` 指向 `keel-new-address-error` / `keel-new-address-hint`，重新输入即清除错误）。**点击地址框在两端弹出原生粘贴卡并锚定光标**（iOS 系统编辑菜单紧挨光标下方；Android 原生卡片下方优先、空间不足翻上方；程序化聚焦不弹卡；见 `ui-style-guide.md` §6.4、§9）；没有独立的 Paste 按钮，也不自动读取剪贴板。粘贴内容中的换行符被剥除；Enter 等价点击 Next（忽略 IME 组字）。旧 CTA 下方提示槽已移除。
 - **Step 1 扫码入口**：位于地址行下方独立整行列表行按钮 `.new-chat-scan`（`min-height: 80px`、14px 圆角、`--surface` 底 + `--line` 边：左侧 26px 扫描图标 `--accent-ink`、中间 16px/600 标题 + 13px `--text-muted` 副标题、右侧 20px `--accent-ink` chevron `›`）；仅 `scanEntryAvailable` 时渲染，查询中禁用；点击前先 blur 地址框再打开扫码层，回填地址并留在 Step 1，不自动前进。
-- **Step 1 分享区块（2026-12-28 改版）**：在扫码行下方居中展示「没有对方地址？」提示 + 说明 + **页内本人分享卡** `.new-chat-share-card`（无边框透明底）：220×220 本人二维码（`.qr-frame.new-chat-share-qr`，透明底、模块 `fill: var(--text)`）、`My Keel address` /「我的 Keel 地址」15px/600 标题、可选中完整地址（`displayAddress(ownAddress)`，13px mono 居中 `word-break: break-all`）、全宽次按钮 `Copy` /「复制」（≥44px，复制规范小写完整地址并复用 `copyAddressText` 成败反馈到 `role="status"` 提示行）。不再跳账号页，移除 `onShareAddress`；完整地址展示面口径见 §2.12。
+- **Step 1 本人地址拦截（2027-01-02；替代原页内分享区块）**：`Next` / Enter 时在 `directoryLookup` 之前以 `normalizePeerAddress` 比较本人地址（`ownAddress` 未就绪时不拦截）；命中时不发请求、不进 Step 2，字段下槽位显示 `.new-chat-self[role="alert"]#keel-new-address-self`（`--surface-2` 底 + `--line` 边、12px 圆角、`padding: 10px 12px`：提示 `newChat.ownAddress`「这是你的 Keel 地址，请分享给朋友，让他们添加你。/ This is your own Keel address. Share it so others can add you.」+ 文本按钮 `newChat.viewMyInfo`「查看我的信息 / View my info」›，`--accent-ink` 15px/600、`min-height: 44px`）。点击「查看我的信息」经 `pushShareAddressPage` 压栈到「我的信息」页（不重置 Chats 栈），返回回到本页 Step 1 并保留已输入地址与拦截提示；拦截态不置 `aria-invalid`、`aria-describedby` 指向 `keel-new-address-self`，输入变化即清除并回默认 helper。**页内不再展示本人二维码 / 地址 / 复制卡**：原 `.new-chat-share-block`、`ShareAddressCard.tsx` 与 `newChat.sharePrompt/shareHint` 已删除；本人二维码、完整地址、复制地址与保存二维码改在「我的信息」页（见下条与 §2.12）。
+- **「我的信息 / My info」页（2027-01-02）**：入口为 `+` 菜单「我的信息」、Chats 空态次按钮「我的信息」，或「添加对方」Step 1 拦截块「查看我的信息」（`pushShareAddressPage`）；全屏子页（原 `ShareAddressScreen` 演进，`shareAddress` kind，隐藏底部 tab，支持系统返回与 iOS 左缘滑动返回）。居中身份卡（头像 56 + 昵称，无昵称回退短地址 +「我的 Keel 地址」标签 + 可选中完整地址块 `displayAddress(ownAddress)` **大写显示** + 220×220 二维码 + 说明）+ 卡下主按钮 `Copy address` /「复制地址」+ 次按钮 `Save QR` /「保存二维码」+ `role="status"` 状态行；**无扫码动作**；复制写规范小写 `kl1…`（`copyAddressText`），保存二维码走 `qrPngBase64` + `platform.saveImageToGallery`。`ownAddress` 未就绪显示 `profile.loading` 并禁用两按钮；`profileGet` 失败静默回退。结构细节见 §2.12 与 `ui-style-guide.md` §6.13。
 - **Step 2 Send message**：顶部收件人摘要卡仅显示 `shortAddress(resolvedAddress)`（`To` 12px muted + 地址 15px/600 单行省略）+ `Change`（44px 热区，`aria-label="Change address"`）；`shortAddress` 对 ≤22 字符地址返回原串是既有实现（`chats.ts:20-24`），同一函数同口径，不构成新增完整地址展示面。字段 `First message`（可见 label + `Required`），输入框 id `keel-first-message`、`enterKeyHint="send"`；说明写清请求语义：“Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.”（zh-Hans 同步）；主按钮 `Send request` 全宽 primary，消息 `trim()` 为空、超限或 busy 时禁用，发送中显示 `Sending…`；发送失败错误显示在 CTA 上方（`role="alert"`），留在 Step 2 可重试；CTA 下方保留 `min-height: 18px` 动态提示槽：空消息显示 “Write a first message to enable Send request.”，有消息后隐藏但保留槽位；超限时由消息组内 `composer-limit` 说明，不重复空消息提示。
-- `Change` 与 Step 2 返回回 Step 1，保留地址与消息草稿、清除错误、`resolvedAddress` 置空，再次 `Next` 重新校验。扫码回填写入地址并留在 Step 1，不自动前进。Chats 空态的 `New chat` 只是进入同一 New chat 子页（Step 1）的快捷方式，不是第二套流程。
+- `Change` 与 Step 2 返回回 Step 1，保留地址与消息草稿、清除错误、`resolvedAddress` 置空，再次 `Next` 重新校验。扫码回填写入地址并留在 Step 1，不自动前进。Chats 空态主按钮「添加对方」只是进入同一「添加对方」子页（Step 1）的快捷方式，空态次按钮「我的信息」进入我的信息页，均不是第二套流程。
 - 地址在 `Next` / 地址框 Enter 时做精确查询（`directoryLookup`），不做猜测或自动更正；`!exists` → notFound、`INVALID_INPUT` → invalidAddress、`NETWORK` → networkError、其余 → checkFailed，均留在 Step 1 就近提示。
 - 首条消息只允许纯文字；首条请求受密文 4 KiB 上限约束（约 3.7 KiB UTF-8 明文，严于会话 15 KiB 上限），超限时在字段下提示并禁用发送、不自动截断；附件按钮在请求被接受前不可用。
 - Send request 成功即发送首条消息并打开该会话 CH-02（请求待接受）：页面显示 “Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.”，输入区禁用并说明原因，不额外弹窗；发送方会话在 Chats 列表显示 `Pending` 徽标，首条请求不提供取消（**2026-12-07 已确认**）。
@@ -414,8 +427,8 @@
 |---|---|---|
 | 打开会话 | Chats → 会话行 | 1 |
 | 打开消息请求 | Chats → Message requests | 1 |
-| 从空态新建 | Chats → New chat（进入 New chat 子页） | 1 |
-| 从 Chats 页头分享地址 | Chats 页头左侧分享图标 → Share your address（进入账号页 Copy / Show QR 入口） | 1 |
+| 从空态新建 | Chats 空态 → 主按钮「添加对方」（进入「添加对方」子页；非空态走 `+` → 菜单「添加对方」共 2 次） | 1 |
+| 从空态查看我的信息 | Chats 空态 → 次按钮「我的信息」（进入「我的信息」页；非空态走 `+` → 菜单「我的信息」共 2 次） | 1 |
 | 重试加载 | Chats 错误态 → Retry | 1 |
 
 **行与排序**
@@ -447,8 +460,8 @@
 |---|---|---|---|---|
 | 加载 | 首次进入 / Retry | 4 行骨架 + “Loading conversations…”；不显示请求入口 | 切 tab、锁定 | 打开行、重复拉取 |
 | 检查中 | push-wake 且已有缓存 | 保留列表 + “Checking for messages…” 一行 | 读缓存、打开会话 | 展示推送内容/发件人/类型/条数 |
-| 空 | 无会话行且无请求 | “No conversations yet” + 机制说明 + 主操作 New chat；Share your address 为页头左侧分享图标 | 新建、分享地址（页头图标，跳账号页既有 Copy / Show QR）、切 tab | 显示假会话、在空态展示地址或二维码 |
-| 空但有请求 | 无会话行、请求数 > 0 | 请求入口 + 同样空态（主操作 New chat；Share your address 为页头左侧分享图标） | Review、New chat、分享地址、切 tab | 请求进入主列表、在空态展示地址或二维码 |
+| 空 | 无会话行且无请求 | “No conversations yet” + 机制说明 + 主按钮「添加对方」（primary）+ 次按钮「我的信息」（secondary）；页头左侧为空 | 添加对方（进 Step 1）、我的信息（进我的信息页）、切 tab | 显示假会话、在空态展示地址或二维码 |
+| 空但有请求 | 无会话行、请求数 > 0 | 请求入口 + 同样空态（主按钮「添加对方」+ 次按钮「我的信息」） | Review、添加对方、我的信息、切 tab | 请求进入主列表、在空态展示地址或二维码 |
 | 错误 | NETWORK / INTERNAL | 错误卡 + Retry + 错误编号；离线 NETWORK hint `Can't connect. Check your connection, then retry.`，Retry 仍可触发重连探测（顶部全局连接横幅同时提示 Pull to reconnect） | Retry、切 tab | 伪装成功、清零未读 |
 | 离线 | 无网络 | 顶部全局连接横幅（`Can't connect. Pull to reconnect`；终态 `Can't connect`）；保留已加载缓存列表与请求计数；网络写操作禁用（发送/举报/删服务端）；已渲染列表仍可左滑/长按执行全部本地动作（离线不是禁止态，2026-12-22） | 读缓存、打开会话、本机列表动作（置顶/未读/折叠/删除本机）、New chat（本地子页）、设置、锁定 | 发送、举报、删服务端 |
 | 请求已过期 | requested 且最后一条消息 expired | `Pending` 位置改为 “Request expired / 请求已过期”；同级样式、无新图标 | 打开会话、设置、锁定 | 显示投递状态、取消请求 |
@@ -469,14 +482,15 @@
 | 会话列表行 / 会话页标题 / 菜单身份卡 | 预置头像（随消息携带）> 派生默认 | **本地备注（trim 非空）优先，其次昵称，最后短地址**（`peerDisplayTitle`） | 行高不因短地址变化；列表不显示消息内容（见 2.11）；列表副标题短地址仅在标题来自备注或昵称时显示（`peerTitleShowsAddress`），纯地址回退不重复；会话页副标题短地址始终显示 |
 | 会话内消息气泡 | 不显示 | — | 一对一习惯；不采用微信群聊的逐条头像 |
 | 消息请求卡 | 标题首字母 `.avatar`（沿用现有请求卡实现） | 有昵称显示昵称 + 短地址上下两行；无昵称仅短地址一行 | 不显示完整地址（与 Contact / Report 口径一致）；地址样昵称由 `peerDisplayName` 过滤，头像首字母与名称行同步 |
+| 我的信息页（2027-01-02） | 自己的预置头像或派生默认（56px 圆，`profileGet` 失败回退 id 0） | 自己的昵称（`peerTitle(profile?.nickname, ownAddress)`；无昵称回退短地址） | 本人完整地址 `displayAddress(ownAddress)` 大写可选中 + 220×220 二维码 + 复制地址 / 保存二维码；移除扫码 |
 | New chat 地址查询 / Step 2 收件人摘要 | 不显示 | Step 1 只显示地址校验状态；Step 2 收件人摘要仅显示短地址（`shortAddress` 既有口径），未建立关系不可读资料 | 不猜测地址、不批量拉取 |
 | New chat 最近联系人 | 本地已存或派生默认 | 已存昵称或短地址 | 只用本地值，不批量拉取 |
 | 黑名单行 | 本地已存或派生默认 | 已存昵称或短地址 | 只显示本地值，不联网 |
 | Conversation 菜单身份卡 / ReportSheet 目标（2026-12-17 补充） | 预置头像或派生默认（菜单身份卡 32px；ReportSheet 目标行无头像） | 菜单身份卡：本地备注优先，其次昵称，最后短地址；ReportSheet：昵称 + 短地址上下两行（无昵称仅短地址一行） | **不显示完整地址**；`Copy address` 复制规范小写完整地址 `kl1…`（与账号页/会话菜单一致）；ContactPage 2026-12-21 定稿改为独立地址卡完整地址，见下条与 §2.15 |
 | 账号卡 / 账号页 | 自己的预置头像或派生默认 | 自己的昵称；老数据为空时回退短地址（新用户首启必填，正常不会为空；不用「你 / You」） | 加载用骨架 |
 
-- **严格地址口径（2026-12-17 Chat Quiet Dock 同步；2026-12-21 联系人页定稿方案 A 放宽一处；2026-12-25 消息链接再放宽一处；2026-12-28 新建聊天页再放宽一处）**：全应用只有账号页、首启 Done（既有例外）、联系人页地址卡（对方地址）、消息链接相关表面（消息正文/媒体 caption 中的完整地址 token、地址确认面板、New chat 预填地址框）以及 **New chat 页内本人分享卡**（本人二维码 + 本人完整地址，可复制）展示完整地址；其余 ReportSheet / Conversation 菜单身份卡 / 消息请求卡一律显示昵称 + 短地址（无昵称仅短地址），不得出现 `displayAddress` 文本；ContactPage 身份头部不显示短地址（仅无昵称时以短地址作名称回退），完整地址只在地址卡展示；`Copy address` 复制规范小写完整地址 `kl1…`（`copyAddressText(address)`，与账号页/会话菜单一致），成功提示复用 `profile.addressCopied`（`Address copied.` /「地址已复制。」）。短地址用 `shortAddress`（前 12 + `…` + 后 5；≤22 字符返回原串，既有口径）。
-- **2026-12-28 新建聊天页本人分享卡（覆盖上条「New chat 不展示完整地址/二维码」旧口径）**：New chat Step 1 页内 `.new-chat-share-card` 直接展示本人 220×220 二维码（透明底、模块 `--text`）、`displayAddress(ownAddress)` 可选中完整地址与全宽 `Copy` 按钮（复制写规范小写 `kl1…`，经 `copyAddressText` 返回成功/失败到 `role="status"` 行）；仍不提供新弹层，不展示对方地址，不自动读取剪贴板。
+- **严格地址口径（2026-12-17 Chat Quiet Dock 同步；2026-12-21 联系人页定稿方案 A 放宽一处；2026-12-25 消息链接再放宽一处；2026-12-28 新建聊天页再放宽一处；2027-01-02 改由我的信息页承担）**：全应用只有账号页、首启 Done（既有例外）、联系人页地址卡（对方地址）、消息链接相关表面（消息正文/媒体 caption 中的完整地址 token、地址确认面板、New chat 预填地址框）以及 **我的信息页（本人二维码 + 本人完整地址，可复制）** 展示完整地址；其余 ReportSheet / Conversation 菜单身份卡 / 消息请求卡一律显示昵称 + 短地址（无昵称仅短地址），不得出现 `displayAddress` 文本；ContactPage 身份头部不显示短地址（仅无昵称时以短地址作名称回退），完整地址只在地址卡展示；`Copy address` 复制规范小写完整地址 `kl1…`（`copyAddressText(address)`，与账号页/会话菜单一致），成功提示复用 `profile.addressCopied`（`Address copied.` /「地址已复制。」）。短地址用 `shortAddress`（前 12 + `…` + 后 5；≤22 字符返回原串，既有口径）。
+- **2027-01-02 新建聊天改造（入口收敛；覆盖上条「2026-12-28 新建聊天页本人分享卡」旧口径）**：完整地址展示面中「New chat 页内本人分享卡」改为 **「我的信息 / My info」页**（原 `ShareAddressScreen` 演进，Chats 栈内全屏子页，`shareAddress` kind）：居中身份卡（头像 56 + 昵称，无昵称回退短地址 + 「我的 Keel 地址」标签 + 可选中完整地址块 `displayAddress(ownAddress)` 大写显示 + 220×220 二维码 + 说明 `shareAddress.lede`）+ 卡下主按钮「复制地址 / Copy address」（写规范小写 `kl1…`）+ 次按钮「保存二维码 / Save QR」（`qrPngBase64` + `platform.saveImageToGallery`）+ `role="status"` 反馈（`settings.address.copied/copyFailed`、`shareAddress.saved/saveFailed`，2400ms 清空）；移除扫码动作（无 `onScanRequest`）。Chats 页头左侧分享图标删除，`+` 菜单（`.sheet-dock`：我的信息 / 添加对方）成为唯一新建入口；空态主按钮「添加对方」+ 次按钮「我的信息」。New chat（「添加对方 / Add someone」）页内不再展示本人二维码 / 地址 / 复制卡（`ShareAddressCard.tsx` 已删除）。其余表面（账号页、首启 Done、联系人页地址卡、消息链接相关表面）不变。
 - **2026-12-21 联系人页重设计定稿（用户已拍板方案 A）**：完整地址展示面由「账号页 + 首启 Done」放宽为「账号页 + 首启 Done + 联系人页地址卡（对方地址）」——地址卡完整展示 `displayAddress(address)`、可选中、可折行，复制仍写规范小写 `kl1…`；不采用默认短地址 + 点按展开（备选 B 未采用）。详见 [contact-hifi-20261221.md](contact-hifi-20261221.md) / [contact-hifi-20261221.html](contact-hifi-20261221.html)。
 - 实现现状（P1-2，阶段 2 已落码，Vera 复核通过（2026-12-17））：`ContactPage.tsx` 改为昵称 + 短地址（无昵称仅短地址；复制用规范小写 `address`）并保留整页结构；`ReportSheet.tsx` 目标行改为昵称 · 短地址（无昵称仅短地址），不展示完整地址；2026-12-25 举报简化后不再有消息引文/媒体摘要；昵称与地址同名（trim 后与短/全地址大小写不敏感相等）视为无昵称，共享 helper `chats.ts peerDisplayName`，Contact 与 Report 复用。会话列表/标题、New chat Step 2、黑名单、会话头副标题已按本表执行；C-18 UI 部分已改（`RequestsScreen.tsx`）：请求卡用共享 `peerDisplayName` 过滤昵称，有昵称显示昵称 + 短地址上下两行、无昵称仅短地址一行，不再渲染 `displayAddress(request.peer)`；两处 Report 打开路径（折叠/普通）均同时保存 `request.peer` 与 `request.peerNickname`，ReportSheet 传入 `peerNickname`，关闭与焦点归还行为不变；`.req-actions button` 补 `min-height: 44px`，Android 平台类下 48px。见 §13.4 未决项 18。
 
@@ -1152,7 +1166,7 @@
 
 - 每个手势动作都有非手势等价入口：消息菜单支持桌面右键、键盘 Context Menu、屏幕阅读器自定义动作；扫码之外始终可手动输入地址。
 - 键盘：Tab 顺序跟随视觉顺序；Enter 激活；Esc 关闭弹层；不设键盘陷阱；焦点在弹层打开时进入弹层，关闭后回到触发元素。
-- 屏幕阅读器：图标按钮有标签（返回、Lock now、会话菜单等）；Chats 页头的 `New chat` 主操作带可见文字与 `aria-label`；New chat 页头返回箭头有 `aria-label="Back"`；消息朗读发送方/时间/状态/是否加密/附件类型；锁定页不朗读内容；举报表单的分类、Also block、回执可朗读。
+- 屏幕阅读器：图标按钮有标签（返回、Lock now、会话菜单等）；Chats 页头的 `+` 主操作带 `aria-label="New chat"` /「新建聊天」、`aria-haspopup="dialog"`、`aria-controls="chats-new-menu"`、`aria-expanded`（2027-01-02 起打开 `+` 菜单）；`+` 菜单为 `.sheet-wrap[role="dialog"][aria-modal="true"][aria-labelledby="chats-new-menu-title"]` + `.dock-group[role="menu"]` + 两个 `button[role="menuitem"]`，关闭 ghost 带 `data-native-close`，`useDialogFocus` + `useMenuKeyboard`（`[role="menuitem"]`）提供初始焦点（首项我的信息）、Tab 陷阱、roving tabindex、↑/↓/Home/End 与 Esc 关闭回焦，遮罩点击关闭（新增 `onClick`，仅 `event.target === event.currentTarget`），菜单开合并入 `modalOpen` 使底层 `inert`；「添加对方」/「我的信息」页头返回箭头有 `aria-label="Back"`，本人地址拦截块 `.new-chat-self` 为 `role="alert"` 且不置 `aria-invalid`（`aria-describedby` 指向 `keel-new-address-self`）；消息朗读发送方/时间/状态/是否加密/附件类型；锁定页不朗读内容；举报表单的分类、Also block、回执可朗读。
 - 动态字号放大到 200% 时，操作顺序与点击路径不变；不因文案变长增加步骤（设计目标；当前 iOS 系统字号 Dynamic Type/accessibility-large 实测像素不变，固定 px + `text-size-adjust:100%` 属既有实现，记为已知可访问性债务，见 §13.1.1 裁定）。
 - 语言：跟随 OS locale，由 shell 通过 `core_init.locale` 传入；en 回退，zh-Hans 随系统；OS 变化下次启动/应用重建生效，不做应用内即时切换。
 - 英文与简体中文按 130% 文案膨胀验证：**文案膨胀/布局 130% 以溢出不截断、操作位置不位移为准**；**系统字胀缩放（Dynamic Type/accessibility-large）未覆盖**——固定 px + `text-size-adjust:100%` 为既有实现，记为「iOS 已知可访问性债务，不在本批修」；按钮/标签/设置行不得因翻译改变操作位置。
@@ -1198,8 +1212,8 @@
 - 未接受请求不进入主会话列表；只有接受后才出现在 Chats；首条请求不可取消。
 - 会话列表不显示任何消息内容、片段或投递/已读状态（`Pending` 请求徽标保留）：有未读显示 “New message / 新消息”，无未读只显示时间。请求页在接受前展示首条消息内容（自动解密开启时 `preview` 优先、缺失回退 “New message request / 新消息请求”，2026-12-11；关闭或设置读取失败时改为紧凑加密信封，Show/点按揭示后展示；2026-12-26 v16），过滤折叠态不展示内容。未读计数与时间来自本地缓存，不写磁盘明文；锁定状态下不显示列表内容。
 - **延迟解密一致性（2026-12-26，v16）**：`Settings.autoDecryptMessages` 默认开启；关闭或设置读取失败时 `message_list` 只给 `sealed: true`、无正文/附件，`conversation_list`/`conversation_summary` 省略 `lastPreview`，`request_list` 仅按开关返回或省略 `preview`；逐条揭示只能经 `message_reveal`，明文只存 JS 进程内存 LRU（1,000 条），不落盘、不写日志、不进缓存统计；`MessageBodyGate` 为唯一显示决策点；请求卡 `filtered`/`previewMessageId` 由内核填写（单源关键词/域名表 25 固定向量）；设置文件非法值失败关闭且不重写，仅显式保存 `autoDecryptMessages` 可恢复；信封态不渲染 `.msg`、无菜单/媒体/内容泄漏。
-- **导航与词表一致性（2026-12-16 用户确认）**：移动端 bottom tab 只有 Chats / Settings；`New chat` 是 Chats 页头主操作与全屏子页标题（不再使用 `New` / `New contact` / `Start chat` 词表）；首条消息按钮为 `Send request`，请求入口为 `Message requests`，等待态说明使用 “Request sent — waiting for acceptance.” 并说明对方接受后才能继续发送或添加媒体。
-- **地址展示面约束（用户级严格口径；2026-12-21 联系人页定稿方案 A 放宽一处；2026-12-25 消息链接例外）**：全应用只有账号页、首启 Done（既有例外）、联系人页地址卡（对方地址）及消息链接相关表面（消息正文/媒体 caption 中的完整地址 token、地址确认面板、New chat 预填地址框）展示完整地址；Chats 空态与 New chat 的地址入口（`Share your address`）只跳转到账号页既有 Copy / Show QR 入口，不在空态或 New chat 页展示完整地址或二维码，不新增其他完整地址展示面，不在 New 页放新 Show QR 弹层。上述消息链接表面之外的 ReportSheet、Conversation 身份卡与消息请求卡同样不展示完整地址，统一昵称 + 短地址（无昵称仅短地址）；联系人页身份头部只显示头像 + 昵称（无昵称以短地址作名称回退），完整地址只在独立地址卡展示；`Copy address` 复制规范小写完整地址 `kl1…`（`copyAddressText(address)`，全应用统一）。
+- **导航与词表一致性（2026-12-16 用户确认；2027-01-02 入口收敛）**：移动端 bottom tab 只有 Chats / Settings；Chats 页头 `+`（`aria-label` `New chat` /「新建聊天」）打开 `+` 菜单（`My info` /「我的信息」、`Add someone` /「添加对方」）；「我的信息」页标题 `My info` /「我的信息」，「添加对方」Step 1 标题 `Add someone` /「添加对方」、Step 2 标题 `Send request` /「发送请求」，地址框 `aria-label` 为 `Their Keel address` /「对方的 Keel 地址」，拦截块按钮 `View my info` /「查看我的信息」（不再使用 `Share your address` /「分享你的地址」、`New` / `New contact` / `Start chat` 词表）；首条消息按钮为 `Send request`，请求入口为 `Message requests`，等待态说明使用 “Request sent — waiting for acceptance.” 并说明对方接受后才能继续发送或添加媒体。
+- **地址展示面约束（用户级严格口径；2026-12-21 联系人页定稿方案 A 放宽一处；2026-12-25 消息链接例外；2027-01-02 我的信息页）**：全应用只有账号页、首启 Done（既有例外）、联系人页地址卡（对方地址）、消息链接相关表面（消息正文/媒体 caption 中的完整地址 token、地址确认面板、New chat 预填地址框）及我的信息页（本人二维码 + 本人完整地址，可复制/保存二维码）展示完整地址；Chats 空态不展示完整地址或二维码；「添加对方」页内不再展示本人二维码/地址/复制卡；上述消息链接表面之外的 ReportSheet、Conversation 身份卡与消息请求卡同样不展示完整地址，统一昵称 + 短地址（无昵称仅短地址）；联系人页身份头部只显示头像 + 昵称（无昵称以短地址作名称回退），完整地址只在独立地址卡展示；`Copy address` 复制规范小写完整地址 `kl1…`（`copyAddressText(address)`，全应用统一）。
 - **原型语言口径（2026-12-17 Chat Quiet Dock；原型文件已于 2026-12-20 删除，留档）**：`prototype/index.html` 当时为英文单语高保真设计稿（`lang="en"`）；zh-Hans 不在原型维护，以共享文案表（`steven-chat-copy-and-secondary-review.md` §1）及 Chat 实现批 `i18n.ts`（en + zh-Hans，无漏键）为准。
 - **页头/返回一致性**：Chats、Settings 根页无返回箭头；New chat、CH-02 会话、CH-01 消息请求与所有 Settings 子页都有真实返回箭头；原型与共享 UI 使用同一套页头结构（详见 §1.1、§13.1）。
 - **Settings 四组（2026-12-16 用户确认；2026-12-20 权限中心收敛）**：Membership / General / Security / Help & legal；账号卡顶部不变；会员行显示 `Free` 或 `Member until YYYY-MM-DD HH:mm`（PLUS）/ `处理中…`（FREE 层 PROCESSING），价格只在会员页展示；General 不再有 Notifications 独立行，唯一入口为 App permissions（系统权限行，§2.17、§6.4）；页面不设应用级通知开关或分区，不伪造开关；Terms/Privacy/Community guidelines/About Keel 入口与新分组一致，About 保留 Version/Licenses/What Keel is。
@@ -1215,10 +1229,9 @@
 | 3-tab / 桌面左侧栏 / 返回规则 | 已实现（当前共享 UI 基线） | 当前共享 UI 为底部 3-tab（Chats / New / Settings）；新方案（2-tab + New chat 子页 + 返回规范）已获用户确认口径，**尚未实现**，由 Nova 单写者在语音路由共享 UI 之后串行实现并入 0.3.10；桌面端不在当前范围 |
 | 整体 IA / 布局改版（2026-12-16 用户确认） | 设计/原型已确认，进入 0.3.10 实施 | 用户已确认高保真设计、主 PM review 通过并进入 0.3.10 实施（版本 bump 0.3.10）；由 Nova 单写者串行实现；实现完成后由 iOS/Android PM 发设计验收（按 §13.1 15 项清单 + 原型）；验收三项：语音路由、各类条款、最新布局设计 |
 | 2-tab 导航与页头统一 | 实现中（Nova，0.3.10，待设计验收） | Chats / Settings 两 tab；New chat 页头主操作 + 全屏子页真实返回；页头规范与根页/子页返回一致性见 §13.1 / §13.2 |
-| Chats 页头左侧 Share your address 图标 | 已实现（2026-12-23 迁移至页头） | 仅跳账号页既有 Copy / Show QR 入口，不新增地址展示面；返回回 Chats 根页 |
-| New chat 子页（2026-12-28 改版已落码） | 已实现（2026-12-28 新建聊天页改版，后续以本节 2026-12-30 同步为准） | 两步（Step 1 地址 → Step 2 首条消息）但无步骤条/lede/副标题/Paste 按钮：Step 1 多行自适应地址 textarea + 内嵌 `Next`（点击弹原生粘贴卡）+ 独立整行扫码入口 + 页内本人二维码/可选中地址/复制分享卡；Step 2 短地址收件人摘要 + Change + First message + Send request + 提示槽；step-aware 返回；页头/返回/词表统一 |
+| 新建聊天入口收敛与我的信息页（2027-01-02） | 已实现并过独立评审（`04e5c4d`，0.3.81） | Chats 页头分享图标（`chats-share` / `data-native-action="share"`）删除；`+` 打开 `.sheet-dock` `+` 菜单（`AppTabs` `newChatMenuOpen`，`role="dialog"` / `role="menu"` / `role="menuitem"`、关闭 ghost `data-native-close`、遮罩点击关闭、`useDialogFocus` + `useMenuKeyboard`、并入 `modalOpen` 使底层 `inert`、桌面侧栏 `New chat` 弹同一菜单）；空态主「添加对方」+ 次「我的信息」；「我的信息」页（原 `ShareAddressScreen`：`.my-info-*`、`displayAddress` 大写、复制地址 primary + 保存二维码 secondary、无扫码）；「添加对方」（原 `NewChatScreen`：Step 1 标题 `Add someone` / Step 2 `Send request`、`ShareAddressCard` 删除、`.new-chat-self` 本人地址拦截 + `pushShareAddressPage` 保留草稿）；`chats.shareAddress` / `shareAddress.copy` / `shareAddress.scan` / `newChat.sharePrompt` / `newChat.shareHint` 与 `ShareAddressCard.tsx` 删除；规格见 [new-chat-redesign-hifi-20270102.md](new-chat-redesign-hifi-20270102.md)，视觉见 `ui-style-guide.md` 修订 44 |
 | CH-00 会话列表 | 已实现（2026-12-17 视觉改版已完成，待设计验收；高保真收尾阶段 2 边缘态已落码，Vera/bob 复核通过，待主 PM 提交） | 2026-12-12 审计：已接 core；ready/empty/loading/checking/error 与 session/signedOut；请求入口、未读、Pending；不显示消息内容；offline 以 NETWORK 状态呈现；2026-12-17 视觉改版（行名 13/600、Pending 青绿、Settings 卡片语言、16px 同轨）待设计验收 |
-| 添加联系人 + 首条消息 | 已实现（2026-12-28 新建聊天页改版） | 手动输入、原生粘贴卡（点击地址框弹出，iOS/Android）与扫码入口（E3）已实现；`Next` 内嵌于地址框；NewChatScreen 收集地址（Step 1）与 First message（Step 2）并发送首条请求；2026-12-16 用户确认更名 Send request、统一页头与请求说明；2026-12-17 两步向导；2026-12-28 去步骤条/粘贴按钮并在页内展示本人二维码/地址/复制 |
+| 添加联系人 + 首条消息 | 已实现（2026-12-28 新建聊天页改版；2027-01-02 入口收敛，`04e5c4d`） | 手动输入、原生粘贴卡（点击地址框弹出，iOS/Android）与扫码入口（E3）已实现；`Next` 内嵌于地址框；NewChatScreen 收集地址（Step 1）与 First message（Step 2）并发送首条请求；2026-12-16 用户确认更名 Send request、统一页头与请求说明；2026-12-17 两步向导；2026-12-28 去步骤条/粘贴按钮；**2027-01-02 起**：入口为 `+` 菜单「添加对方」/ 空态主按钮，Step 1 标题 `Add someone`、Step 2 标题 `Send request`，地址框 `aria-label` 改「对方的 Keel 地址」，删除页内分享卡，新增本人地址拦截（`.new-chat-self` +「查看我的信息」经 `pushShareAddressPage`） |
 | 消息请求接受/拒绝/举报 | 已实现；2026-12-17 高保真收尾阶段 2 已落码（Vera/bob 复核通过，待主 PM 提交） | accept、reject-and-block 确认、本地过滤折叠、preview 与 Report 已接线；阶段 2 补齐三列动作布局、过滤卡、引文 6 行截断、loading/error/empty 与安全区、离线写操作禁用而 Show 可用、确认框焦点与系统返回、错误/离线文案与重连探测；详见顶部阶段 2 实现状态 |
 | 举报地址（会话菜单 / 请求卡） | 简化规格已定稿（2026-12-25 阶段 0 Vera PASS）；阶段 3 已落盘（15 个 UI 测试文件 202 pass、typecheck 通过；Vera i18n 文案复核 PASS（2026-12-25，报告 sha256 `90fa5a41…`），Rhea PASS），阶段 2 服务端已落盘（9 files/199 tests passed；Cloudflare PM 复审 PASS + david 评审 PASS with notes，N1/N2/N3 已闭合；非阻塞 notes 不阻断） | 地址级两处入口（会话 `⋯` Report conversation、请求卡 Report）；消息菜单仅 Copy；ReportSheet 4 分类即提交、Also block、无证据/引文/明文与回退（2026-12-25 举报简化） |
 | 消息正文地址与链接 | 设计/文案/高保真 Vera 复评 PASS；Rhea 返修复评 PASS（2026-12-25；报告 sha256 bb59cdc0…；保留非阻塞遗留：入站 pending/hidden_at 按未知地址进 New chat 预填、组件运行时测试缺口后续任务）；全量共享 UI 测试 1684/1684 pass、typecheck 0、diff-check 0 | 仅 Keel 完整地址与显式 http(s) 链接；行内 token 单击开确认面板，长按仍只 Copy；地址 Send message 接已有本地会话/本地拉黑命中（`conversationList` + `blockList({localOnly:true})`）或 New chat 预填；链接 Open 走 `core.openExternal`；无内核/契约/壳/IPC/站点变更；详见 §2.18 与 §13.5 |
@@ -1265,13 +1278,13 @@
 |---|---|---|
 | 1 | Chats 根页页头 | 标题 + Lock now + New chat 主操作；**无返回箭头** |
 | 2 | Settings 根页页头 | 仅标题；**无返回箭头**；账号卡不是页头返回 |
-| 3 | New chat 子页页头 | 返回箭头 + 标题 `New chat`；step-aware：Step 2 返回回 Step 1 并保留草稿，Step 1 返回与 Android 系统返回回 Chats 并清空草稿；发送中返回直接离开页面不重发；不显示底部 tab |
+| 3 | 「添加对方」/「我的信息」子页页头（原 New chat） | 「添加对方」（`new`）返回箭头 + 标题 step-aware：Step 1 `Add someone` /「添加对方」、Step 2 `Send request` /「发送请求」（2027-01-02）；Step 2 返回回 Step 1 并保留草稿，Step 1 返回与 Android 系统返回回 Chats 并清空草稿；Step 1 本人地址拦截显示 `.new-chat-self` + `View my info` /「查看我的信息」，进入「我的信息」页后返回回 Step 1 并保留已输入地址与拦截提示；发送中返回直接离开页面不重发；不显示底部 tab。「我的信息」（`shareAddress`）返回箭头 + 标题 `My info` /「我的信息」；从 `+` 菜单 / 空态进入返回 Chats，从拦截块进入返回「添加对方」Step 1 |
 | 4 | 会话页 CH-02 页头 | 返回箭头 + 头像/昵称/短地址 + 会话菜单；返回回 Chats；不显示底部 tab |
 | 5 | 消息请求 CH-01 页头 | 返回箭头 + `Message requests`；返回回 Chats |
 | 6 | Settings 子页页头 | 返回箭头 + 与根页行名一致的标题；返回回上一级；Account 由 Chats 空态进入时返回 Chats 空态，由 New chat 进入时返回 New chat 并保留草稿 |
-| 7 | 无假返回 / 无缺失返回 | 任意根页不得出现返回控件；任意子页不得缺少返回控件；iOS 左缘滑动返回（壳侧普通 `UIPanGestureRecognizer` 挂 `WKWebView.window`，delegate 仅放行左缘 ≤20pt/单指右向水平占优，满足阈值后经 guarded trigger + 共享 UI history guard 同步）按 D36 最小范围仅覆盖会话详情、新建会话、设置子页，明确排除媒体查看器和其他横向手势界面，且不与页头返回/系统返回冲突（其余页面以页头返回与系统返回一致为准） |
-| 8 | 词表一致 | 底部 tab：`Chats` / `Settings`；入口与标题：`New chat`；New chat（2026-12-28 改版）：无步骤条标题，地址框内嵌按钮 `Next` /「下一步」、扫描行标题 `Scan QR` /「扫描二维码」、分享卡标题 `My Keel address` /「我的 Keel 地址」、Step 2 主按钮 `Send request` /「发送请求」；不再出现 `New` tab、`New contact`、`Start chat`、`Find address` / `Send message` 步骤条旧词表 |
-| 9 | 地址展示面（口径） | 全应用只有账号页、首启 Done（既有例外）、联系人页地址卡（对方地址，2026-12-21 定稿）、消息链接相关表面（消息正文/媒体 caption 完整地址 token、地址确认面板、New chat 预填地址框，2026-12-25）及 **New chat 页内本人分享卡（本人二维码 + 本人完整地址 + 复制，2026-12-28）** 展示完整地址；Chats 页头分享图标只跳转账号页现有 Copy / Show QR；空态不展示完整地址或二维码；ReportSheet / Conversation 身份卡只显示昵称 + 短地址（无昵称仅短地址），联系人页身份头部只显示头像 + 昵称（无昵称以短地址作名称回退），`Copy address` 复制规范小写完整地址 `kl1…`（2026-12-17 Chat Quiet Dock 扩展；2026-12-21 联系人页定稿方案 A；2026-12-25 消息链接例外；2026-12-28 New chat 本人分享卡例外） |
+| 7 | 无假返回 / 无缺失返回 | 任意根页不得出现返回控件；任意子页不得缺少返回控件；iOS 左缘滑动返回（壳侧普通 `UIPanGestureRecognizer` 挂 `WKWebView.window`，delegate 仅放行左缘 ≤20pt/单指右向水平占优，满足阈值后经 guarded trigger + 共享 UI history guard 同步）按 D36 最小范围仅覆盖会话详情、新建会话（添加对方）、我的信息（`shareAddress`）、设置子页，明确排除媒体查看器和其他横向手势界面，且不与页头返回/系统返回冲突（其余页面以页头返回与系统返回一致为准） |
+| 8 | 词表一致 | 底部 tab：`Chats` / `Settings`；入口：Chats 页头 `+`（`aria-label` `New chat` /「新建聊天」）+ `+` 菜单 `My info` /「我的信息」、`Add someone` /「添加对方」；「我的信息」页标题 `My info` /「我的信息」，按钮 `Copy address` /「复制地址」、`Save QR` /「保存二维码」，地址标签 `My Keel address` /「我的 Keel 地址」；「添加对方」（2027-01-02）：无步骤条，Step 1 标题 `Add someone` /「添加对方」、Step 2 标题 `Send request` /「发送请求」，地址框 `aria-label` `Their Keel address` /「对方的 Keel 地址」、内嵌按钮 `Next` /「下一步」、扫描行标题 `Scan QR` /「扫描二维码」、本人地址拦截按钮 `View my info` /「查看我的信息」；不再出现 `Share your address` /「分享你的地址」、`My Keel address` 作为地址框 aria-label、`New chat` 作为 Step 1 页标题，以及 `New` tab、`New contact`、`Start chat`、`Find address` / `Send message` 步骤条旧词表 |
+| 9 | 地址展示面（口径） | 全应用只有账号页、首启 Done（既有例外）、联系人页地址卡（对方地址，2026-12-21 定稿）、消息链接相关表面（消息正文/媒体 caption 完整地址 token、地址确认面板、New chat 预填地址框，2026-12-25）及 **我的信息页（本人二维码 + 本人完整地址 + 复制地址 + 保存二维码，2027-01-02）** 展示完整地址；Chats 页头不再有分享图标，`+` 菜单「我的信息」进入我的信息页（空态次按钮「我的信息」同）；空态不展示完整地址或二维码；「添加对方」页内不再展示本人二维码/地址/复制卡（`ShareAddressCard` 已删除）；ReportSheet / Conversation 身份卡只显示昵称 + 短地址（无昵称仅短地址），联系人页身份头部只显示头像 + 昵称（无昵称以短地址作名称回退），`Copy address` 复制规范小写完整地址 `kl1…`（2026-12-17 Chat Quiet Dock 扩展；2026-12-21 联系人页定稿方案 A；2026-12-25 消息链接例外；2027-01-02 我的信息页） |
 | 10 | 请求语义 | New chat 两步：Step 1 点 `Next` 前做地址精确查询，Step 2 收件人摘要仅短地址（`shortAddress` 既有口径），说明首条消息为 Message request 仅文字、对方接受后才能继续发送或添加媒体；待接受会话页显示等待说明且输入区禁用、附件不可用 |
 | 11 | Settings 分组（用户已确认） | 账号卡在顶部；4 组顺序 Membership → General → Security → Help & legal；会员行仅 `Free` / `Member until YYYY-MM-DD HH:mm`（PLUS）/ `处理中…`（FREE 层 PROCESSING），不显示价格，价格只在会员页；Help & legal 含 Support/Report abuse/Community guidelines/Terms/Privacy/About Keel；About 保留 Version/Licenses/What Keel is |
 | 12 | 条款入口可达性（0.3.10 同批复核项） | Settings → Help & legal 组内直接可达 Terms of Service / Privacy Policy / Community guidelines & reporting / About Keel；About 保留 Version / Licenses / What Keel is；首启第 1 步链接仍可达 Terms/Privacy/Community guidelines；法务正文 Android 0.3.9 已 PASS 不重验 |
