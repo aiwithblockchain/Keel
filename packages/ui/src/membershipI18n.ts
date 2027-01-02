@@ -56,7 +56,6 @@ export interface MembershipStrings {
   changePlan: string;
   switchToAnnual: string;
   switchToQuarterly: string;
-  switchToPlanWithPrice: (label: string, priceWithPeriod: string) => string;
   switchRuleDowngrade: string;
   switchRuleUpgrade: string;
   switchRulesToggle: string;
@@ -235,10 +234,8 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     switchTo: (label) => `Switch to ${label}`,
     switchWithPrice: (label, price) => `Switch to ${label} — ${price}`,
     changePlan: "Change plan",
-    switchToAnnual: "Switch to annual",
-    switchToQuarterly: "Switch to quarterly",
-    switchToPlanWithPrice: (label, priceWithPeriod) =>
-      `Switch to ${label} · ${priceWithPeriod}`,
+    switchToAnnual: "Switch to Annual",
+    switchToQuarterly: "Switch to Quarterly",
     switchRuleDowngrade:
       "Downgrades take effect at the end of the current period.",
     switchRuleUpgrade:
@@ -453,8 +450,6 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     changePlan: "变更方案",
     switchToAnnual: "切换到年度订阅",
     switchToQuarterly: "切换到季度订阅",
-    switchToPlanWithPrice: (label, priceWithPeriod) =>
-      `切换到${label} · ${priceWithPeriod}`,
     switchRuleDowngrade: "降级将在当前周期结束后生效。",
     switchRuleUpgrade: "升级即时生效并按比例结算。",
     switchRulesToggle: "变更规则",

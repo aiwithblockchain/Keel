@@ -1364,10 +1364,8 @@ test("the membership copy matches the high-fidelity table in both locales", () =
     en.subscribeQuarterlyWithPrice("US$105.99"),
     "Subscribe to Quarterly · US$105.99 / 3 months",
   );
-  assert.equal(
-    en.switchToPlanWithPrice("Quarterly", "US$105.99 / 3 months"),
-    "Switch to Quarterly · US$105.99 / 3 months",
-  );
+  assert.equal(en.switchToQuarterly, "Switch to Quarterly");
+  assert.equal(en.switchToAnnual, "Switch to Annual");
   assert.equal(
     en.switchRuleDowngrade,
     "Downgrades take effect at the end of the current period.",
@@ -1486,10 +1484,8 @@ test("the membership copy matches the high-fidelity table in both locales", () =
     zh.subscribeQuarterlyWithPrice("US$105.99"),
     "订阅季度方案 · US$105.99 / 3 个月",
   );
-  assert.equal(
-    zh.switchToPlanWithPrice("季度订阅", "US$105.99 / 3 个月"),
-    "切换到季度订阅 · US$105.99 / 3 个月",
-  );
+  assert.equal(zh.switchToQuarterly, "切换到季度订阅");
+  assert.equal(zh.switchToAnnual, "切换到年度订阅");
   assert.equal(
     zh.autoRenewNoteTerm("3 个月"),
     "每 3 个月自动续订，可随时在 App Store 取消；取消后当前周期结束前仍可使用。",

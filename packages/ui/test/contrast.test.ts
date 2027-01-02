@@ -696,6 +696,7 @@ test("all non-fixed rules in styles.css and membership.css use semantic tokens a
     ".secondary.membership-switch-btn",
     ".membership-switch-icon",
     ".membership-switch-label",
+    ".membership-switch-terms",
     ".secondary.membership-switch-btn:hover:not(:disabled)",
     ".membership-page .membership-switch-btn:disabled",
     // Light-only component overrides (semantic tokens only).
@@ -1075,7 +1076,18 @@ test("membership styles use semantic tokens and keep light contrast", () => {
     [".membership-switch-icon", /flex:\s*0 0 auto/],
     [".membership-switch-icon", /stroke:\s*currentColor/],
     [".membership-switch-label", /min-width:\s*0/],
-    [".membership-switch-label", /overflow-wrap:\s*anywhere/],
+    [".membership-switch-label", /display:\s*inline-flex/],
+    [".membership-switch-label", /flex-direction:\s*column/],
+    [".membership-switch-label", /align-items:\s*center/],
+    [".membership-switch-label", /row-gap:\s*2px/],
+    [".membership-switch-label", /overflow-wrap:\s*normal/],
+    [".membership-switch-action", /min-width:\s*0/],
+    [".membership-switch-terms", /font-size:\s*14px/],
+    [".membership-switch-terms", /line-height:\s*1\.35/],
+    [".membership-switch-terms", /font-weight:\s*600/],
+    [".membership-switch-terms", /color:\s*var\(--text-body\)/],
+    [".membership-switch-price", /overflow-wrap:\s*anywhere/],
+    [".membership-switch-period", /white-space:\s*nowrap/],
     [
       ".secondary.membership-switch-btn:hover:not(:disabled)",
       /border-color:\s*var\(--text\)/,
@@ -1091,6 +1103,10 @@ test("membership styles use semantic tokens and keep light contrast", () => {
     ],
     [
       ".membership-page .membership-switch-btn:disabled",
+      /color:\s*var\(--text-muted\)/,
+    ],
+    [
+      ".membership-page .membership-switch-btn:disabled .membership-switch-terms",
       /color:\s*var\(--text-muted\)/,
     ],
   ];
@@ -1207,6 +1223,24 @@ test("membership plan-switch button keeps AA text and 3:1 control border in both
   check("light focus ring on fill", tokenColor(lightBlock, "--focus-ring"), lightTonal, 3, 5.32);
   check("dark focus ring on card", tokenColor(darkBlock, "--focus-ring"), darkCard, 3, 11.24);
   check("dark focus ring on fill", tokenColor(darkBlock, "--focus-ring"), darkTonal, 3, 8.64);
+  // 0.3.84 terms line: --text-body on the tonal fill, --text-muted back on the
+  // card when disabled, and both dimmed by the shared brightness(0.92) while
+  // pressed (the global `button:not(:disabled):active` filter scales text and
+  // fill together).
+  const pressed = (color: RGBA): RGBA => ({
+    r: color.r * 0.92,
+    g: color.g * 0.92,
+    b: color.b * 0.92,
+    a: 1,
+  });
+  const lightTerms = composite(tokenColor(lightBlock, "--text-body"), lightTonal);
+  const darkTerms = composite(tokenColor(darkBlock, "--text-body"), darkTonal);
+  check("light switch terms", tokenColor(lightBlock, "--text-body"), lightTonal, 4.5, 12.73);
+  check("dark switch terms", tokenColor(darkBlock, "--text-body"), darkTonal, 4.5, 8.53);
+  check("light pressed switch terms", pressed(lightTerms), pressed(lightTonal), 4.5, 11.12);
+  check("dark pressed switch terms", pressed(darkTerms), pressed(darkTonal), 4.5, 7.61);
+  check("light disabled terms", tokenColor(lightBlock, "--text-muted"), lightCard, 4.5, 6.4);
+  check("dark disabled terms", tokenColor(darkBlock, "--text-muted"), darkCard, 4.5, 5.81);
 });
 
 test("fixed QR, scanner and viewer tokens stay defined in dark and never flip", () => {

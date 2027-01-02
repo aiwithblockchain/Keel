@@ -191,7 +191,9 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
   // Change card requires known current + other plan + price + no pending/op.
   assert.match(page, /currentPlan &&\s*\n\s*otherPlan &&\s*\n\s*planPrice\(otherPlan\) &&\s*\n\s*!serverHasPending &&\s*\n\s*!operation/);
   assert.match(page, /store\.purchaseBlocked/);
-  assert.match(page, /t\.switchToPlanWithPrice/);
+  assert.match(page, /t\.switchToAnnual/);
+  assert.match(page, /t\.switchToQuarterly/);
+  assert.doesNotMatch(page, /switchToPlanWithPrice/);
   assert.match(page, /t\.switchRuleDowngrade/);
   assert.match(page, /t\.switchRuleUpgrade/);
   assert.match(page, /t\.switchRulesToggle/);
@@ -234,9 +236,18 @@ test("PLUS change-plan switch button carries the tonal .secondary.membership-swi
   );
   assert.match(
     button,
-    /<span className="membership-switch-label">\s*\{t\.switchToPlanWithPrice\(/,
+    /<span className="membership-switch-label">\s*<span className="membership-switch-action">\s*\{otherPlan === "annual" \? t\.switchToAnnual : t\.switchToQuarterly\}\s*<\/span>/,
   );
-  assert.match(button, /planName\(t, otherPlan\)/);
+  assert.match(button, /<span className="sr-only">, <\/span>/);
+  assert.match(
+    button,
+    /<span className="membership-switch-terms">\s*<span className="membership-switch-price">\{planPrice\(otherPlan\) \?\? ""\}<\/span>\{" "\}\s*<span className="membership-switch-period">\s*\{otherPlan === "annual" \? t\.periodAnnual : t\.periodQuarterly\}\s*<\/span>/,
+  );
+  assert.doesNotMatch(button, /switchToPlanWithPrice/);
+  assert.match(
+    button,
+    /otherPlan === "annual" \? t\.switchToAnnual : t\.switchToQuarterly/,
+  );
   assert.match(
     button,
     /otherPlan === "annual" \? t\.periodAnnual : t\.periodQuarterly/,
@@ -258,6 +269,32 @@ test("PLUS change-plan switch button carries the tonal .secondary.membership-swi
   assert.match(
     css,
     /\.membership-page \.membership-switch-btn:disabled\s*\{[^}]*opacity:\s*1;[^}]*background:\s*transparent;[^}]*border-color:\s*var\(--line\);[^}]*color:\s*var\(--text-muted\);[^}]*cursor:\s*not-allowed;/,
+  );
+  // 0.3.84 two-line label: column flex label, lighter terms line, nowrap period.
+  const labelRule = css.match(/\.membership-switch-label\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.match(labelRule, /min-width:\s*0/);
+  assert.match(labelRule, /display:\s*inline-flex/);
+  assert.match(labelRule, /flex-direction:\s*column/);
+  assert.match(labelRule, /align-items:\s*center/);
+  assert.match(labelRule, /row-gap:\s*2px/);
+  assert.match(labelRule, /overflow-wrap:\s*normal/);
+  assert.doesNotMatch(labelRule, /overflow-wrap:\s*anywhere/);
+  const termsRule = css.match(/\.membership-switch-terms\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.match(termsRule, /font-size:\s*14px/);
+  assert.match(termsRule, /line-height:\s*1\.35/);
+  assert.match(termsRule, /font-weight:\s*600/);
+  assert.match(termsRule, /color:\s*var\(--text-body\)/);
+  assert.match(
+    css,
+    /\.membership-switch-period\s*\{[^}]*white-space:\s*nowrap;[^}]*\}/,
+  );
+  assert.match(
+    css,
+    /\.membership-switch-price\s*\{[^}]*overflow-wrap:\s*anywhere;[^}]*\}/,
+  );
+  assert.match(
+    css,
+    /\.membership-page \.membership-switch-btn:disabled \.membership-switch-terms\s*\{[^}]*color:\s*var\(--text-muted\);[^}]*\}/,
   );
 });
 
@@ -589,14 +626,10 @@ test("membership i18n has en/zh parity and high-fidelity copy", () => {
   assert.equal(zh.autoRenewOnLine, "到期后自动续订");
   assert.equal(en.memberUntil("Jan 2, 2027, 11:38 AM"), "Valid until Jan 2, 2027, 11:38 AM");
   assert.equal(zh.memberUntil("2027年1月2日 11:38"), "有效期至 2027年1月2日 11:38");
-  assert.equal(
-    en.switchToPlanWithPrice("Quarterly", "US$105.99 / 3 months"),
-    "Switch to Quarterly · US$105.99 / 3 months",
-  );
-  assert.equal(
-    zh.switchToPlanWithPrice("季度订阅", "US$105.99 / 3 个月"),
-    "切换到季度订阅 · US$105.99 / 3 个月",
-  );
+  assert.equal(en.switchToQuarterly, "Switch to Quarterly");
+  assert.equal(en.switchToAnnual, "Switch to Annual");
+  assert.equal(zh.switchToQuarterly, "切换到季度订阅");
+  assert.equal(zh.switchToAnnual, "切换到年度订阅");
   assert.equal(
     en.switchRuleDowngrade,
     "Downgrades take effect at the end of the current period.",

@@ -1106,12 +1106,16 @@ export function MembershipPage({
                     <path d="M7 7h11m0 0-3.2-3.2M18 7l-3.2 3.2M17 17H6m0 0 3.2-3.2M6 17l3.2 3.2" />
                   </svg>
                   <span className="membership-switch-label">
-                    {t.switchToPlanWithPrice(
-                      planName(t, otherPlan),
-                      `${planPrice(otherPlan) ?? ""} ${
-                        otherPlan === "annual" ? t.periodAnnual : t.periodQuarterly
-                      }`,
-                    )}
+                    <span className="membership-switch-action">
+                      {otherPlan === "annual" ? t.switchToAnnual : t.switchToQuarterly}
+                    </span>
+                    <span className="sr-only">, </span>
+                    <span className="membership-switch-terms">
+                      <span className="membership-switch-price">{planPrice(otherPlan) ?? ""}</span>{" "}
+                      <span className="membership-switch-period">
+                        {otherPlan === "annual" ? t.periodAnnual : t.periodQuarterly}
+                      </span>
+                    </span>
                   </span>
                 </button>
               </div>
