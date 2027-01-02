@@ -89,9 +89,9 @@ Vera 独立只读评审（2027-01-02）：**PASS_WITH_NOTES**，无 P0/P1、不�
 | 意见 | 级别 | 回填 |
 |---|---|---|
 | VisibleMedia 包裹 QuoteBlock 插入 div 破坏 `.msg.me` 直接子选择器，且只触发一次（sealed 首次可见消耗、reveal 后不预取） | P2① | 改为 `QuoteBlock` 自观察（`onThumbVisible` + IntersectionObserver，`thumb` null→placeholder 重挂；`quotePrefetchAttemptedRef` 防重复）；CSS `:not(:has(> .msg-quote))` → `:not(:has(.msg-quote))`；`mediaBubble.test.ts:69`/`messageReply.test.ts:675` 同批更新（hifi md §2.3/§7.1/§12/§13/§15、tech §3.2/§7.2/§8/§9/§10） |
-| 回焦缩略图依赖 activeElement | P2② | 缩略图按钮 `onClick={(e) => onPreviewThumb(e.currentTarget)}` 显式传 trigger，`openQuoteImage(…, trigger)` 写 `viewerReturnRef.current = trigger ?? document.activeElement`（hifi md §3.1/§6.2/§12、tech §3.2） |
+| 回焦缩略图依赖 activeElement | P2② | 缩略图按钮 `onClick={(e) => onPreviewThumb(e.currentTarget)}` 显式传 trigger，`openQuoteImage(…, trigger)` 经 `openViewerEntries(entries, index, { preferTriggerReturn: true, trigger })` 写入 `viewerReturnRef.current = trigger ?? document.activeElement`（避免被现有 activeElement 赋值覆盖）（hifi md §3.1/§6.2/§12、tech §3.2）；复评小注 a：trigger 传入 `openViewerEntries` 选项 |
 | 对比度表按气泡底估算，对 tile 实测略低但均 ≥4.5:1 | P2③ | 按 tile 实际合成色实测更正：深色占位 4.6:1、浅色 5.6:1、出站 tile 5.6:1、回复条深 5.0:1 / 浅 6.4:1、出站焦点环 13:1（hifi md §2.4、原型对比度表与 B 段注记） |
 | 验收单头部旧哈希 / 0.3.80 字样未随 0.3.82 修订更新 | P3④ | 头部更新为需求 v4 sha256 `fee3be06…`、技设 v7 sha256 `6953289b…`；P1 明确 0.3.80 包只执行修订前条目、修订条目与 C15/C16 自 0.3.82 起按修订后验收 |
-| 原型 zh aria「引用 You 的消息」应为「引用 您 的消息」 | P3⑤ | 原型 `quoteBlock()` 自己发送者时 zh 输出「引用 您 的消息」（en 保持 `Quoted message from You`） |
+| 原型 zh aria「引用 You 的消息」应为「引用 您 的消息」 | P3⑤ | 原型 `quoteBlock()` 自己发送者时 zh 输出「引用 您 的消息」（en 保持 `Quoted message from You`）；复评小注 b：对方发送者 zh 用 `S.peerName()`「引用 小满 的消息」（en 保持 `Quoted message from Mia`） |
 | 原型 Esc 取首个 `.viewer`，A1/D1 交互后二次 Esc 误关 F1 | P3⑥ | Esc 只关当前打开的实时查看器（`.viewer-close[data-act='close-viewer']`，优先当前焦点所在 `.screen`），静态 F 帧查看器不受影响 |
 | §13 未列 `messageDetails.test.ts:114/198` 正则 | P3⑦ | §13 补：`:114` `useDialogFocus(detailsTarget !== null, …)` → `… && viewer === null`；`:198` 返回序断言同批更新（tech §7.2/§8 同步） |

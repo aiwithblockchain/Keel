@@ -784,10 +784,9 @@
   };
 
   function quoteBlock(o) {
-    var senderName = o.sender === "you" ? "You" : "Mia";
     var aria = o.sender === "you"
       ? L("引用 您 的消息", "Quoted message from You")
-      : L("引用 " + senderName + " 的消息", "Quoted message from " + senderName);
+      : L("引用 " + L("小满", "Mia") + " 的消息", "Quoted message from Mia");
     if (o.kind === "unavailable") {
       return '<blockquote class="msg-quote unavailable" aria-label="' + esc(L("引用的消息不可用", "Quoted message unavailable")) + '"><span class="msg-quote-text">' + S.unavailable() + '</span></blockquote>';
     }
