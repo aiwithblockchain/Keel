@@ -6,6 +6,7 @@
 - 技术设计：`_meta/message-longpress-menu-tech-design-20261231.md`（**v6**，363 行，sha256 `8b4b05ff4307364df2f3fd982cba1884673ece013e60235392ecf9528793a7d8`）
 - 配套：[高保真 HTML](message-longpress-menu-hifi-20261231.html) · [文案表](message-longpress-menu-copy-20261231.md)
 - HTML 基线：以 Steven 19:45 草稿（`753c9d2b…`，254,958 B，1772 行）为底稿，由 Vera 按技设 v6 与总架构师裁决修改定稿（39 帧：A1–A10 / B1–B12 / C1–C10 / D1–D3 / E1–E4）。
+- **2027-01-02 修订（引用图片缩略图 + 点击预览；0.3.82）**：被引用消息为图片时，发送前回复条、聊天页引用块（入站/出站/乐观 outbox）与详情页顶部引用块在摘要前显示 44×44 缩略图；就绪缩略图可点击 → 复用 `MediaViewer` 在会话全部图片中定位并可翻页（入站 ack / 出站 view-only）；未就绪/失败显示占位 tile（不可点击），目标不可用仍为文本占位 `Quoted message unavailable`；聊天页可见时既有队列（2 并发）预取，详情页遵循 B1 不自动下载；sealed 未 reveal 不显示不下载不自动 reveal；`blockquote` 仍 inert，仅缩略图按钮可聚焦；新增 i18n 键 `chat.quotePhotoPreview`。**完整规格与最新画面以 [quoted-image-thumbnail-hifi-20270102.md](quoted-image-thumbnail-hifi-20270102.md) / [.html](quoted-image-thumbnail-hifi-20270102.html) 与 [quoted-image-thumbnail-copy-20270102.md](quoted-image-thumbnail-copy-20270102.md) 为准**；本文件下方 2026-12-31 冻结文本中与「无缩略图 / 引用块只展示」相关的表述按该修订执行（§4.2、§5.1、§5.3、§6.1、§8.3、§9 已就地标注；§12 为修订摘要）。
 
 ## 1. 范围与设计原则
 
@@ -139,7 +140,7 @@
 - 容器：`border-radius: 14px`；背景深色 `var(--surface)`、浅色 `var(--surface-2)`（`#E9F1EF`）；边框 `1px solid var(--line)`；内边距 `8px 8px 8px 12px`；最小高度 48px（单行内容约 52–56px）；`role="group"`（**无 aria-label**，可访问名来自可见文本）。
 - 左侧强调竖线：3px 宽、圆角 2px、颜色 `var(--accent-ink)`，高度拉伸至内容；不可用时 `var(--line-strong)`。
 - 发送者标签：`12px / 600 / line-height 1.3`，颜色 `var(--accent-ink)`；自己显示「您/You」，对方显示备注/昵称/短地址；单行省略（`white-space: nowrap; overflow: hidden; text-overflow: ellipsis`）。
-- 摘要：`13px / 400 / line-height 1.45`，颜色 `var(--text-muted)`；最多 2 行，`-webkit-line-clamp: 2` + `overflow: hidden`；先 `trim()`、换行折叠为空格；媒体显示 `图片/Photo · 说明` 或 `语音/Voice · 说明`，caption 为空时只显示媒体标签（不留「 · 」）；无缩略图。
+- 摘要：`13px / 400 / line-height 1.45`，颜色 `var(--text-muted)`；最多 2 行，`-webkit-line-clamp: 2` + `overflow: hidden`；先 `trim()`、换行折叠为空格；媒体显示 `图片/Photo · 说明` 或 `语音/Voice · 说明`，caption 为空时只显示媒体标签（不留「 · 」）。**2027-01-02 修订**：被引用目标为图片时，摘要前新增 44×44 缩略图（就绪为可点击按钮，未就绪为占位 tile），见 §12 与新设计稿；文本/语音目标仍无缩略图。
 - 取消按钮：右侧 44×44，图标 18px，颜色 `var(--text-muted)`；`:active` 背景 `var(--surface-2)`；`:focus-visible` 2px focus ring。
 - 目标不可用：不显示发送者标签；摘要位显示 `引用的消息不可用` / `Quoted message unavailable`（`var(--text-muted)`），仍保留 `×`。
 - 目标存在但 sealed/未解密且无缓存：同样显示占位（不显示未解密内容）；允许发送（内核可本地打开）；不因渲染引用条自动 reveal；目标 reveal/缓存更新后随 `messageMap` 派生更新。
@@ -160,13 +161,13 @@
 ### 5.1 布局
 
 - 位于气泡顶部、回复正文上方；`margin: 0 0 7px; padding-left: 9px; border-left: 3px`；仅在消息非 sealed/非 system 且有 `replyTo`（含 `effectiveMessageForViewer` 合并的 `replyTo`）时渲染。
-- 结构：左侧 3px 竖线 + 右侧内容（发送者标签 + 摘要）；不显示缩略图、不显示时间、不显示图标。
+- 结构：左侧 3px 竖线 + 右侧内容（发送者标签 + 摘要）；不显示时间、不显示图标。**2027-01-02 修订**：被引用目标为图片时，摘要前新增 44×44 缩略图或占位 tile（`.msg-quote-body`），见 §12。
 - 发送者标签：`12px / 600 / line-height 1.3`，单行省略（`white-space: nowrap; overflow: hidden; text-overflow: ellipsis`）；摘要：`13px / 400 / line-height 1.45`，最多 2 行省略（`-webkit-line-clamp: 2`）。
 - 摘要文本：文本正文；媒体 `图片/Photo · 说明` 或 `语音/Voice · 说明`（caption 先 trim，空则只显示标签）；换行折叠为空格。
 - 目标查找：`messageMap.get(replyTo)`；目标 `undefined`（未加载/已删/过期/未知）或目标存在但 sealed/未解密且无缓存 → 仅显示中性占位 `chat.replyUnavailable`（不显示发送者）；找到且 `effectiveMessageForViewer(target)` 内容可用 → 显示竖线 + 发送者 + 摘要。
 - **乐观 outbox 气泡**：`item.replyTo` 存在即渲染引用块，目标同上解析（目标必为已落库消息），找不到则占位；sealed 不适用于 outbox。
 - **详情页顶部引用块（阶段 C）**：`DetailsBubble` 与聊天页共用同一 `QuoteBlock`；外层非 sealed 且 effective `replyTo` 存在时在正文上方渲染；外层 sealed 时随信封态不显示，用户手动 reveal 后按 effective `replyTo` 显示；目标不可用/未解密显示占位，不自动 reveal 目标。
-- 只展示：`<blockquote aria-label={t.chat.quoteFrom(name)}>`（en `Quoted message from ${name}` / zh `引用 ${name} 的消息`；`name` 为 `您/You` 或对方显示名）；不可用时 aria-label 与可见文本均为 `t.chat.replyUnavailable`。无 `tabIndex`、无点击/键盘处理、无 `role=button`；不参与复制（Copy 仅复制回复正文/caption）。
+- 只展示：`<blockquote aria-label={t.chat.quoteFrom(name)}>`（en `Quoted message from ${name}` / zh `引用 ${name} 的消息`；`name` 为 `您/You` 或对方显示名）；不可用时 aria-label 与可见文本均为 `t.chat.replyUnavailable`。无 `tabIndex`、无点击/键盘处理、无 `role=button`；不参与复制（Copy 仅复制回复正文/caption）。**2027-01-02 修订**：`blockquote` 本身仍 inert；仅当被引用目标为图片且缩略图就绪时，内部缩略图 `<button type="button" aria-label={t.chat.quotePhotoPreview}>` 可聚焦/点击/Enter/Space 打开 `MediaViewer`（定位目标图、可翻页）；文本/语音引用块、占位 tile 与不可用占位均不可点击（见 §12 与新设计稿）。
 - 带引用块的图片消息保留气泡底色/内边距（自己气泡 `--msg-me-bg`）；仅无引用且无 caption 的纯图片消息才去底色。
 - 引用块不拦截气泡长按/右键；长按气泡仍打开菜单。
 
@@ -179,7 +180,7 @@
 ### 5.3 长文本/媒体/不可用
 
 - 长引用摘要：2 行省略（`-webkit-line-clamp: 2`）；气泡正文不截断。
-- 引用图片/语音：仅标签+说明，无缩略图/波形；目标不可用时占位。
+- 引用图片/语音：仅标签+说明，无缩略图/波形；目标不可用时占位。**2027-01-02 修订**：引用图片在缩略图就绪时显示 44×44 缩略图、未就绪显示占位 tile（均见 §12）；语音引用仍无波形/缩略图。
 - 引用块 + 长正文：引用块最多 2 行 + 正文自然增长；气泡最大宽度沿用 78%（长正文 86% 视现有规则）；320px 下气泡不溢出，`overflow-wrap:anywhere`。
 
 ## 6. 消息详情页
@@ -189,8 +190,8 @@
 1. **顶栏**：高 58px；左返回 44×44（`aria-label={t.back}`）；标题 `消息详情` / `Message details` 沿用既有 chat-head：`.chat-title h1` **17px/600、左对齐**，`.chat-head` padding `7px 16px`；无右侧操作。
 2. **内容滚动区**：padding `14px 12px 24px`，块间距 14px；滚动容器用 `100dvh`/`--keel-vv-height`。顶部只读气泡（`DetailsBubble`）：
    - 先用 `MessageBodyGate` 包裹：sealed 时展示现有信封态「加密消息 / 点按显示」，**不自动 reveal**；用户点按后才解密（`onRevealed` 不改变状态）。
-   - **顶部引用块（阶段 C）**：外层非 sealed 且 effective `replyTo` 存在时，正文上方渲染与聊天页同一 `QuoteBlock`（发送者 + 摘要/占位；目标不可用/未解密显示 `replyUnavailable`，不自动 reveal 目标）；外层 sealed 时随信封态不显示，手动 reveal 后按 effective `replyTo` 显示。
-   - 文本：纯文本正文（不渲染链接按钮/不打开查看器）；图片：本地 `localMedia` seed 或 `downloads` 已 ready 才展示，否则静态占位（图标 + `t.chat.photo`），**不调用 `startDownload`、不打开查看器**；语音：图标 + `formatVoiceDuration` + `t.chat.voiceMessage`，**不自动播放、不提供播放按钮、不下载**；caption 照常展示。
+   - **顶部引用块（阶段 C）**：外层非 sealed 且 effective `replyTo` 存在时，正文上方渲染与聊天页同一 `QuoteBlock`（发送者 + 摘要/占位；目标不可用/未解密显示 `replyUnavailable`，不自动 reveal 目标）；外层 sealed 时随信封态不显示，手动 reveal 后按 effective `replyTo` 显示。**2027-01-02 修订**：被引用目标为图片时，顶部引用块按新设计稿显示 44×44 缩略图（仅缓存/seed 已就绪时显示可点击缩略图 → 打开 `MediaViewer` 覆盖详情页；未就绪显示占位 tile，**不自动下载、不预取**；目标不可用仍文本占位）；返回/Esc 先关查看器并回焦缩略图，第二次返回才关详情（见 §12）。
+   - 文本：纯文本正文（不渲染链接按钮/不打开查看器）；图片：本地 `localMedia` seed 或 `downloads` 已 ready 才展示，否则静态占位（图标 + `t.chat.photo`），**不调用 `startDownload`、不打开查看器**（2027-01-02 修订：顶部引用块中已就绪的图片缩略图是唯一可从详情页打开的图片入口，见 §12）；语音：图标 + `formatVoiceDuration` + `t.chat.voiceMessage`，**不自动播放、不提供播放按钮、不下载**；caption 照常展示。
    - `undecodable`/未知 inner：系统行样式（`t.chat.unknownMessage` 等），不提供回复（详情无复制地址）。
    - 失败气泡只读、**不提供重试**（重试保留在会话气泡旁，引用目标不变）。
 3. **元数据卡片**（`<dl>/<dt>/<dd>`）：`border-radius: 16px`；`background: var(--surface)`；`border: 1px solid var(--line)`；内边距 `2px 14px`；每行 `padding: 10px 0`；行间 1px `var(--line)`；label 11.5px/600 `var(--text-muted)`；value 14.5px/1.45；地址 12px 等宽、`overflow-wrap:anywhere`、**可选中（`user-select:text`）**，完整大写不截断。
@@ -248,7 +249,7 @@
 
 - 菜单：`role="dialog"` + `aria-modal="true"` + `aria-label={t.report.messageMenuTitle}`；`role="menu"` 同 label；`role="menuitem"`；初始焦点延后 rAF 并落在首个可用项；方向键/Home/End/Esc/Tab 循环；关闭焦点回原气泡（`preventScroll: true`）；禁用 `disabled` + `aria-disabled="true"`；分隔线为 `::before` 装饰线（不进入无障碍树、不聚焦）；复制/复制地址错误 `role="alert"`；成功 Toast `role="status"`。
 - 引用条：容器 `role="group"`（无 aria-label，可访问名来自可见文本）；`×` 44×44 + `aria-label={t.chat.cancelReply}`；摘要 2 行 clamp 但读屏可读完整文本（DOM 保留全文）。
-- 引用块：`<blockquote aria-label={t.chat.quoteFrom(name)}>`（en `Quoted message from {name}` / zh `引用 {name} 的消息`）；不可用 aria-label 同可见文本 `t.chat.replyUnavailable`；内部纯文本，无按钮、无 tabindex、不响应点击/回车/长按。
+- 引用块：`<blockquote aria-label={t.chat.quoteFrom(name)}>`（en `Quoted message from {name}` / zh `引用 {name} 的消息`）；不可用 aria-label 同可见文本 `t.chat.replyUnavailable`；内部纯文本，无按钮、无 tabindex、不响应点击/回车/长按。**2027-01-02 修订**：被引用目标为图片时，缩略图 `<button type="button" aria-label={t.chat.quotePhotoPreview}>`（en `Preview quoted photo` / zh「预览引用的图片」）可聚焦/点击/Enter/Space 打开查看器；`blockquote` 本身仍 inert，占位 tile `aria-hidden` 不可聚焦；文本/语音引用块仍无按钮。
 - 详情：标题 `h1` + `aria-labelledby`；返回 44×44 + `aria-label={t.back}`；元数据 `<dl>/<dt>/<dd>`；出站状态图标 `aria-hidden` + 可见文字（入站「已接收」仅文字，无图标）；操作按钮 48px；复制错误 `role="alert"`；返回先关详情并回焦原气泡。
 - 图标：装饰性 SVG 均 `aria-hidden="true"`；仅图标的状态控件由 `aria-label` 表意（如 `Sending…`/`Delivered`/`Expired`/`Not delivered`）。
 - 实现按当前 locale 只输出一种语言的 key（单语 aria）；原型为双语演示，切换中/英时可见文本与 aria-label 一起切换。
@@ -259,6 +260,8 @@
 ## 9. 高保真 HTML 场景索引（与最终 HTML 39 帧一一对应）
 
 `message-longpress-menu-hifi-20261231.html` 为自包含交互稿（Dark/Light、中文/EN 切换；390×844、320×568 窄屏与 200% 字号）；所有菜单坐标由页内脚本按 §3.3 同一算法实时计算。
+
+> **2027-01-02 修订**：本表 B/C/D/E 帧为 2026-12-31 冻结画面（引用图片尚无缩略图）；带缩略图的最新画面与状态（就绪/占位/不可用/焦点/查看器/320px/200%）见 `quoted-image-thumbnail-hifi-20270102.html`（A–H 共 43 帧）。本表涉及引用条/引用块/详情页的行按 §12 修订执行。
 
 | 帧 | 内容 | 重点 |
 |---|---|---|
@@ -335,3 +338,20 @@
 11. **技设 v6 增量**：`--msg-menu-vw`/`--msg-menu-vh` 由 raw visualViewport 正值写入（`<= 0` 不写走 fallback），设计 md/HTML 原型脚本同步；初始聚焦只写交互结果（blur → rAF 聚焦首个可用 menuitem，`preventScroll:true`，rAF 前 Esc/防误触生效）；`position: fixed` 布局视口坐标 + `offsetTop/offsetLeft` 加回，offset≠0 场景列入验收几何（§3.1/§3.3/§8.1）。✅
 
 > 基线：需求 v3 `f00ddece…35d1`（216 行）、技术设计 v6 `8b4b05ff…a7d8`（363 行）。高保真 HTML 以 Steven 19:45 草稿（`753c9d2b…`）为底稿，由 Vera 按总架构师「设计合并裁定」修改定稿（184px、4px 0/0 16px/行圆角 0、第 2 行起分隔线、gap 4px、blockquote aria、A8–A10/C10、规格与哈希）。
+
+---
+
+## 12. 2027-01-02 修订（引用图片缩略图 + 点击预览）
+
+> 完整规格、帧索引与实现差异见 `docs/design/quoted-image-thumbnail-hifi-20270102.md` / `.html` 与 `docs/design/quoted-image-thumbnail-copy-20270102.md`；需求同步见 `_meta/message-longpress-menu-requirements-20261231.md` §3.1.4（v4）；技设同步见 `_meta/message-longpress-menu-tech-design-20261231.md` v7。
+
+1. **范围**：仅当被引用目标消息为图片（第 1 个 attachment `kind === "image"`；多图只取第 1 张，无九宫格/数量角标）时，在发送前回复条 `.composer-reply`、聊天页引用块（入站 `.msg.them` / 出站 `.msg.me` / 乐观 outbox 气泡）与详情页顶部引用块显示 44×44 缩略图。文本引用保持现状；语音引用保持 `Voice / 语音 · 说明`，无波形/缩略图。
+2. **来源与状态**：缩略图来源与图片气泡一致——`downloads[previewId]`（`previewMediaId ?? mediaId`）或本人消息本地 seed（`viewWithLocalCopy`）。`phase === "ready"` → `<button class="msg-quote-thumb" type="button" aria-label={t.chat.quotePhotoPreview}>`（回复条为 `.composer-reply-thumb`）+ `<img alt="">`；未就绪（未下载/下载中/加载失败/媒体已清除）→ 44×44 占位 tile（图片图标、`aria-hidden`、不可点击、不可聚焦、无破图）；目标不可用（缺失/已删除/已过期/未知/未解密）→ 仍只有中性文本占位 `Quoted message unavailable / 引用的消息不可用`（无缩略图、无 tile、无发送者）。
+3. **视觉**：缩略图/占位 44×44、圆角 8、`object-fit: cover`、`1px solid var(--line)`、`--surface-2` 底、图标 20px `--text-muted`；出站气泡（亮青 `#54EFD1`）内 tile 底 `color-mix(on-accent 10%)`、边 18%、图标 72%、焦点环 `--on-accent`（其余表面 2px `--focus-ring`、offset 2px）；`:active` `opacity: 0.82`；回复条含缩略图约 62px 高（浅色回复条 tile 底 `--surface`）。引用块内新增 `.msg-quote-body`（flex 行、center、gap 8），摘要仍 2 行 clamp。不新增主题 token、无硬编码色。
+4. **点击预览**：就绪缩略图点击复用现有 `MediaViewer`：页表 = 会话中 URL 已就绪的图片消息（渲染顺序、每条消息只算第 1 个 attachment，`buildViewerEntries` 既有规则）；初始页 = 被引用目标消息；可翻页；入站目标 `ack` / 出站目标 `view`（出站失败无 Retry）；`pressSuppressed()` 与 `viewerClosedAt` 守卫。不新造查看器。
+5. **回复条**：与引用块同一规则；点击缩略图不取消回复态、不清草稿；`×`、草稿保留、发送门禁、多选首张带引用等全部不变；`replyUnavailable` 无缩略图。
+6. **详情页**：只读缓存——不调用 `startDownload`、不预取、不自动 reveal；就绪缩略图可点击（查看器 z 60 覆盖详情页 z 50），未就绪为占位 tile；外层 sealed 未 reveal 时无引用块，手动 reveal 后按 effective `replyTo` 显示；详情页自身图片仍只读。
+7. **预取**：聊天页可见时用既有队列（`MAX_PARALLEL_DOWNLOADS = 2`、去重、过期过滤）预取已渲染引用块的目标图片缩略图：`startDownload(previewId, target.direction === "in" ? "ack" : "view", true)`；由 `QuoteBlock` 自身用 IntersectionObserver 观察（不外包 `VisibleMedia`，避免插入 div 破坏 `.msg.me` 直接子选择器，且 reveal 后需重挂观察；详见 `quoted-image-thumbnail-hifi-20270102.md` §7.1），outbox 气泡走同一观察语义；详情页不预取。
+8. **焦点与返回**：从引用缩略图打开查看器后，返回/Esc 先关查看器并回焦打开它的缩略图按钮（翻页后仍回原缩略图）；从详情页打开时详情页保持在查看器下方（`useDialogFocus` 在查看器打开期间挂起），第二次返回才关详情；`ChatScreen` 返回键分支顺序调整为「查看器 → 详情页 → 既有层级」；侧滑在查看器打开时被 `viewer !== null` 阻止，查看器关闭后详情页仍按既有规则不阻断。
+9. **无障碍**：新增 `chat.quotePhotoPreview`（en `Preview quoted photo` / zh「预览引用的图片」）；`blockquote` 仍 inert，仅缩略图按钮可聚焦/点击/Enter/Space；长按缩略图仍弹消息菜单；文本/语音引用块与不可用占位不可点击；占位 tile `aria-hidden`；实现按当前 locale 单语输出。
+10. **隐私**：sealed 未 reveal 不显示缩略图、不触发下载、不自动 reveal；不新增明文落盘文件或日志；不改契约/内核/服务端/构建清单。

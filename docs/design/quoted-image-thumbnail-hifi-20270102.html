@@ -1,0 +1,1117 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-fs="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 引用图片缩略图 + 点击预览 Hi-Fi（2027-01-02）</title>
+<style>
+  /* Tokens mirror packages/ui/src/styles.css (dark :root + light overrides). Viewer tokens stay dark in both themes. */
+  :root {
+    --bg: #0b1220;
+    --page-bg: #070c16;
+    --bar-bg: #0b1220;
+    --device-shell: #1b2535;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --border-control: rgba(233, 244, 242, 0.24);
+    --control-border: var(--line);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --focus-ring: #5eead4;
+    --danger-ink: #f87171;
+    --msg-them-bg: var(--surface-2);
+    --msg-me-bg: #54EFD1;
+    --input-bg: rgba(233, 244, 242, 0.055);
+    --envelope-bg: rgba(233, 244, 242, 0.08);
+    --envelope-border: rgba(94, 234, 212, 0.34);
+    --viewer-bg: rgba(4, 10, 14, 0.94);
+    --viewer-notice-bg: rgba(10, 22, 30, 0.94);
+    --viewer-fg: #e9f4f2;
+    --viewer-muted: rgba(233, 244, 242, 0.58);
+    --viewer-surface: rgba(233, 244, 242, 0.055);
+    --viewer-border: rgba(233, 244, 242, 0.13);
+    --viewer-border-strong: rgba(233, 244, 242, 0.24);
+    --viewer-accent: #5eead4;
+    --shadow: rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #FFFFFF;
+    --page-bg: #e8efed;
+    --bar-bg: #FFFFFF;
+    --device-shell: #ffffff;
+    --surface: #FFFFFF;
+    --surface-2: #E9F1EF;
+    --text: #0B1220;
+    --text-body: #1F2A33;
+    --text-muted: #52616B;
+    --text-faint: #5F6E78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --border-control: #7A8791;
+    --control-border: var(--border-control);
+    --accent: #5EEAD4;
+    --accent-ink: #0B6E66;
+    --on-accent: #0B1220;
+    --accent-dim: #E3F3F0;
+    --focus-ring: #0B6E66;
+    --danger-ink: #B42318;
+    --msg-them-bg: #EDEEEF;
+    --msg-me-bg: #54EFD1;
+    --input-bg: #EDEEEF;
+    --envelope-bg: #EAF4F1;
+    --envelope-border: rgba(11, 110, 102, 0.36);
+    --shadow: rgba(11, 18, 32, 0.12);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  body {
+    margin: 0; background: var(--page-bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased; line-height: 1.5;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text-muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* ---------- Page chrome ---------- */
+  .toolbar {
+    position: sticky; top: 0; z-index: 60; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 22px; background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px); border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); letter-spacing: 0.06em; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button { border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px; cursor: pointer; min-height: 44px; min-width: 44px; }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  main { max-width: 1320px; margin: 0 auto; padding: 0 22px 64px; }
+  .hero { padding: 34px 0 8px; max-width: 1080px; }
+  .hero-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 8px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.16; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 10px; color: var(--text-body); font-size: 14.5px; line-height: 1.75; max-width: 96ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 11.5px; }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .jump-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .jump-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-body); text-decoration: none; font-size: 12px; font-weight: 600; }
+  .jump-nav a:hover { border-color: var(--line-strong); color: var(--text); }
+  .jump-nav a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .rule-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 10px; margin-top: 16px; }
+  .rule-chip { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 10px 12px; }
+  .rule-chip strong { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 2px; }
+  .rule-chip span { font-size: 12px; color: var(--text-muted); line-height: 1.55; }
+  .section { padding: 34px 0 4px; }
+  .section > h2 { margin: 0 0 4px; font-size: 22px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 18px; color: var(--text-muted); font-size: 13.5px; line-height: 1.7; max-width: 96ch; }
+  .frames { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 26px 22px; align-items: start; }
+  .frame { margin: 0; min-width: 0; }
+  .frame > figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 0 2px 10px; font-size: 13px; font-weight: 650; color: var(--text); }
+  .frame > figcaption .tag { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-muted); }
+  .frame > figcaption .tag.signal { color: var(--accent-ink); border-color: var(--line-strong); background: var(--accent-dim); }
+  .frame-note { margin: 10px 2px 0; font-size: 12px; color: var(--text-muted); line-height: 1.65; }
+  .frame-note code { font-size: 11px; }
+
+  .phone { width: 408px; max-width: 100%; padding: 10px; border-radius: 46px; background: var(--device-shell); border: 1px solid var(--line); box-shadow: 0 18px 50px var(--shadow); }
+  .phone.narrow { width: 340px; }
+  .screen { --fs: 1; position: relative; width: 388px; max-width: 100%; height: 842px; border-radius: 36px; overflow: hidden; background: var(--bg); color: var(--text); display: flex; flex-direction: column; font-size: calc(17px * var(--fs)); line-height: 1.45; }
+  .phone.narrow .screen { width: 320px; height: 568px; border-radius: 30px; }
+  html[data-fs="2"] .screen { --fs: 2; }
+  .screen.fs-200 { --fs: 2; }
+
+  /* ---------- Shared app pieces (mirror production class names) ---------- */
+  .page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+  .content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 16px 8px; }
+  .icon-btn { position: relative; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; }
+  .icon-btn svg { width: 22px; height: 22px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .screen button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .hint { font-size: calc(12px * var(--fs)); color: var(--text-muted); line-height: 1.5; }
+
+  .chat-head { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 7px 16px; min-height: 52px; border-bottom: 1px solid var(--line); background: var(--bar-bg); }
+  .chat-avatar { flex: 0 0 auto; width: 32px; height: 32px; border-radius: 50%; background: var(--surface-2); display: inline-flex; align-items: center; justify-content: center; font-size: calc(13px * var(--fs)); font-weight: 700; color: var(--text-muted); }
+  .chat-head-text { display: flex; flex-direction: column; min-width: 0; }
+  .chat-head-name { font-size: calc(17px * var(--fs)); font-weight: 600; line-height: 1.2; }
+  .chat-head-sub { font-size: calc(12px * var(--fs)); color: var(--text-muted); line-height: 1.3; }
+
+  .messages { display: flex; flex-direction: column; gap: 16px; }
+  .msg-row { max-width: 78%; display: flex; flex-direction: column; min-width: 0; }
+  .msg-row.them { align-self: flex-start; align-items: flex-start; }
+  .msg-row.me { align-self: flex-end; align-items: flex-end; }
+  .msg-row.outbox-row { max-width: 86%; }
+  .msg-line { display: flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; }
+  .msg-line .msg { min-width: 0; }
+  .msg { padding: 10px 12px 8px; border-radius: 16px; font-size: calc(17px * var(--fs)); line-height: 1.45; max-width: 100%; overflow-wrap: anywhere; }
+  .msg.them { background: var(--msg-them-bg); color: var(--text); }
+  .msg.me { background: var(--msg-me-bg); color: var(--on-accent); }
+  .msg.them.tail { border-bottom-left-radius: 6px; }
+  .msg.me.tail { border-bottom-right-radius: 6px; }
+  .msg.me:has(.msg-media):not(:has(> .msg-caption)):not(:has(.msg-quote)) { padding: 0; background: transparent; }
+  .msg-media-row { padding: 0; background: transparent; }
+  .msg.them.msg-media-row { padding: 10px 12px 8px; background: var(--msg-them-bg); }
+  .bubble-photo { display: block; width: 150px; max-width: 100%; height: 150px; max-height: 200px; object-fit: cover; border-radius: 12px; }
+  .msg-meta { display: flex; align-items: center; gap: 6px; margin-top: 3px; padding: 0 2px; font-size: calc(11px * var(--fs)); color: var(--text-muted); }
+  .msg-status { display: inline-flex; align-items: center; gap: 4px; font-size: calc(11px * var(--fs)); color: var(--text-muted); }
+  .msg-status.failed { color: var(--danger-ink); }
+  .msg-status svg { width: 12px; height: 12px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .msg-status.failed svg { fill: currentColor; stroke: none; }
+  .msg-retry { flex: none; min-height: 44px; padding: 0 8px; border: 0; background: transparent; color: var(--accent-ink); font: inherit; font-weight: 600; font-size: calc(15px * var(--fs)); cursor: pointer; }
+
+  /* Quote block (mirror production + new thumbnail rules) */
+  .msg-quote { margin: 0 0 7px; padding: 0 0 0 9px; border-left: 3px solid var(--accent-ink); display: flex; flex-direction: column; gap: 1px; min-width: 0; max-width: 100%; }
+  .msg-quote-sender { font-size: calc(12px * var(--fs)); font-weight: 600; line-height: 1.3; color: var(--accent-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg-quote-body { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .msg-quote-text { font-size: calc(13px * var(--fs)); font-weight: 400; line-height: 1.45; color: var(--text-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+  .msg-quote-body .msg-quote-text { flex: 1 1 auto; min-width: 0; }
+  .msg-quote.unavailable { border-left-color: var(--line-strong); }
+  .msg.me .msg-quote { border-left-color: var(--on-accent); }
+  .msg.me .msg-quote-sender { color: var(--on-accent); font-weight: 700; }
+  .msg.me .msg-quote-text { color: color-mix(in srgb, var(--on-accent) 74%, transparent); }
+  .msg.me .msg-quote.unavailable { border-left-color: color-mix(in srgb, var(--on-accent) 35%, transparent); }
+  .msg.me .msg-quote.unavailable .msg-quote-text { color: color-mix(in srgb, var(--on-accent) 72%, transparent); }
+  .msg-quote-thumb { flex: none; width: 44px; height: 44px; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2); display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); box-sizing: border-box; }
+  button.msg-quote-thumb { cursor: zoom-in; -webkit-tap-highlight-color: transparent; }
+  .msg-quote-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .msg-quote-thumb svg { width: 20px; height: 20px; display: block; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  button.msg-quote-thumb:active { opacity: 0.82; }
+  .msg-quote-thumb.is-focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .msg.me .msg-quote-thumb { background: color-mix(in srgb, var(--on-accent) 10%, transparent); border-color: color-mix(in srgb, var(--on-accent) 18%, transparent); color: color-mix(in srgb, var(--on-accent) 72%, transparent); }
+  .msg.me .msg-quote-thumb.is-focus { outline-color: var(--on-accent); }
+  @media (hover: hover) and (pointer: fine) {
+    button.msg-quote-thumb:hover { border-color: var(--line-strong); }
+    .msg.me button.msg-quote-thumb:hover { border-color: color-mix(in srgb, var(--on-accent) 30%, transparent); }
+  }
+
+  /* Composer + reply bar */
+  .composer { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--bar-bg); }
+  .composer-reply { flex-basis: 100%; order: -1; display: flex; align-items: stretch; gap: 10px; min-width: 0; min-height: 48px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+  .composer-reply-bar { flex: none; width: 3px; border-radius: 2px; background: var(--accent-ink); }
+  .composer-reply.unavailable .composer-reply-bar { background: var(--line-strong); }
+  .composer-reply-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+  .composer-reply-sender { font-size: calc(12px * var(--fs)); font-weight: 600; line-height: 1.3; color: var(--accent-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .composer-reply-text { font-size: calc(13px * var(--fs)); font-weight: 400; line-height: 1.45; color: var(--text-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+  .composer-reply-thumb { flex: none; align-self: center; width: 44px; height: 44px; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2); display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); box-sizing: border-box; }
+  button.composer-reply-thumb { cursor: zoom-in; -webkit-tap-highlight-color: transparent; }
+  .composer-reply-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .composer-reply-thumb svg { width: 20px; height: 20px; display: block; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  button.composer-reply-thumb:active { opacity: 0.82; }
+  .composer-reply-thumb.is-focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .composer-reply-cancel { flex: none; align-self: center; width: 44px; height: 44px; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 12px; background: transparent; color: var(--text-muted); cursor: pointer; }
+  .composer-reply-cancel svg { width: 18px; height: 18px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  :root[data-theme="light"] .composer-reply { background: var(--surface-2); }
+  :root[data-theme="light"] .composer-reply-thumb { background: var(--surface); }
+  @media (prefers-color-scheme: light) {
+    :root[data-theme="auto"] .composer-reply { background: var(--surface-2); }
+    :root[data-theme="auto"] .composer-reply-thumb { background: var(--surface); }
+  }
+  .composer-pill { flex: 1; min-width: 0; min-height: 38px; display: flex; align-items: center; padding: 8px 12px; border-radius: 24px; background: var(--input-bg); color: var(--text-faint); font-size: calc(15px * var(--fs)); }
+  .composer-send { flex: none; width: 42px; height: 42px; border: 0; border-radius: 999px; background: var(--accent); color: var(--on-accent); display: inline-flex; align-items: center; justify-content: center; }
+  .composer-send svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .keyboard { flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; padding: 10px 6px 14px; background: var(--surface-2); border-top: 1px solid var(--line); }
+  .key-row { display: flex; gap: 6px; justify-content: center; }
+  .key { flex: 1; max-width: 34px; height: 36px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); }
+  .key.space { flex: 4; max-width: none; }
+
+  /* Details page */
+  .detail-page { position: absolute; inset: 0; z-index: 50; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); color: var(--text); }
+  .detail-head { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 7px 16px; min-height: 52px; border-bottom: 1px solid var(--line); background: var(--bar-bg); }
+  .detail-head h1 { margin: 0; font-size: calc(17px * var(--fs)); font-weight: 600; line-height: 1.2; }
+  .detail-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 12px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .detail-bubble-wrap { display: flex; flex-direction: column; max-width: 100%; min-width: 0; }
+  .detail-bubble-wrap.them { align-items: flex-start; }
+  .detail-bubble-wrap.me { align-items: flex-end; }
+  .detail-card { margin: 0; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); padding: 2px 14px; }
+  .detail-row { display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .detail-row:last-child { border-bottom: 0; }
+  .detail-label { font-size: calc(11.5px * var(--fs)); font-weight: 600; color: var(--text-muted); }
+  .detail-value { margin: 0; font-size: calc(14.5px * var(--fs)); line-height: 1.45; overflow-wrap: anywhere; }
+  .detail-address { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: calc(12px * var(--fs)); color: var(--text-muted); word-break: break-all; }
+  .detail-actions { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); }
+  .detail-btn { min-height: 48px; border-radius: 6px; font: inherit; font-size: calc(17px * var(--fs)); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; }
+  .detail-btn.primary { border: 0; background: var(--accent); color: var(--on-accent); }
+  .detail-btn.secondary { border: 1px solid var(--border-control); background: transparent; color: var(--text); }
+  .detail-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .msg-envelope { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 18px 16px; border: 1px solid var(--envelope-border); background: var(--envelope-bg); border-radius: 16px; text-align: center; }
+  .msg-envelope strong { font-size: calc(15px * var(--fs)); font-weight: 600; }
+  .msg-envelope span { font-size: calc(12px * var(--fs)); color: var(--text-muted); }
+
+  /* MediaViewer (fixed dark surface) */
+  .viewer { position: absolute; inset: 0; z-index: 60; background: var(--viewer-bg); color: var(--viewer-fg); display: flex; flex-direction: column; padding: 14px 16px 16px; }
+  .viewer-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; }
+  .viewer-title { margin: 0; font-size: calc(17px * var(--fs)); font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .viewer-count { font-size: calc(13px * var(--fs)); color: var(--viewer-muted); font-variant-numeric: tabular-nums; }
+  .viewer .icon-btn { background: var(--viewer-surface); border: 1px solid var(--viewer-border); color: var(--viewer-fg); }
+  .viewer button:focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 2px; }
+  .viewer-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 10px 0; }
+  .viewer-stage img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; }
+  .viewer-notice { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--viewer-notice-bg); border: 1px solid var(--viewer-border); margin-bottom: 8px; font-size: calc(13px * var(--fs)); }
+  .viewer-notice button { width: auto; min-height: 36px; padding: 0 12px; border: 1px solid var(--viewer-border-strong); border-radius: 8px; background: transparent; color: var(--viewer-fg); font: inherit; font-weight: 600; font-size: calc(13px * var(--fs)); cursor: pointer; }
+  .viewer-meta { flex: 0 0 auto; display: flex; justify-content: space-between; gap: 10px; font-size: calc(12px * var(--fs)); color: var(--viewer-muted); margin-bottom: 6px; }
+  .viewer-actions { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .viewer-actions .hint { flex: 1; text-align: center; font-size: calc(12px * var(--fs)); color: var(--viewer-muted); }
+  .viewer-note { flex: 0 0 auto; margin: 8px 0 0; font-size: calc(11px * var(--fs)); color: var(--viewer-muted); text-align: center; line-height: 1.45; }
+
+  /* Spec section */
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px; }
+  .spec-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 14px 16px; }
+  .spec-card h3 { margin: 0 0 8px; font-size: 14px; }
+  .spec-card ul { margin: 0; padding-left: 18px; color: var(--text-muted); font-size: 12.5px; line-height: 1.7; }
+  .spec-card li { margin-bottom: 4px; }
+  .spec-table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 12.5px; }
+  .spec-table th, .spec-table td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  .spec-table th { background: var(--surface); font-weight: 650; color: var(--text); }
+  .spec-table td { color: var(--text-muted); }
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 引用图片缩略图 + 点击预览<span>2027-01-02 · Hi-Fi · 43 帧</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">THEME</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" id="themeDark" aria-pressed="true">Dark</button>
+    <button type="button" id="themeLight" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">LANG</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button type="button" id="langZh" aria-pressed="true">中文</button>
+    <button type="button" id="langEn" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">TEXT</span>
+  <div class="seg" role="group" aria-label="Text size">
+    <button type="button" id="fs100" aria-pressed="true">100%</button>
+    <button type="button" id="fs200" aria-pressed="false">200%</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="hero-kicker">DESIGN · 2027-01-02 · 0.3.82</div>
+    <h1><span class="zh">引用图片缩略图 + 点击预览</span><span class="en">Quoted image thumbnail + tap to preview</span></h1>
+    <p><span class="zh">被引用消息是图片时，在回复条、聊天页引用块（入站 / 出站 / 乐观 outbox）与消息详情页顶部引用块显示 44×44 缩略图；缩略图就绪可点击，复用现有 <code>MediaViewer</code> 在会话全部图片中定位并可翻页；未就绪/失败显示占位不可点；不可用（缺失/过期/删除/未 reveal）只有文本占位；聊天页可见时既有队列（2 并发）预取，详情页不自动下载。文本与语音引用保持现状。</span><span class="en">When the quoted message is a photo, the reply bar, chat quote block (incoming / outgoing / optimistic outbox) and the message-details quote block show a 44×44 thumbnail. A ready thumbnail opens the existing <code>MediaViewer</code> positioned on that photo and paging through every photo in the conversation; not-ready or failed photos show a non-clickable placeholder; unavailable targets keep the text-only placeholder. The chat page prefetches through the existing 2-slot queue; the details page never auto-downloads. Text and voice quotes stay unchanged.</span></p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>390×844</strong> / 320×568 / 200%</span>
+      <span class="meta-chip"><strong>44×44</strong> thumbnail · cover · radius 8</span>
+      <span class="meta-chip"><strong>占位图片</strong> 内联 SVG 合成图（非真实照片）</span>
+      <span class="meta-chip"><strong>令牌</strong> 全部复用 styles.css，无新增主题令牌</span>
+      <span class="meta-chip"><strong>新 i18n 键</strong> <code>chat.quotePhotoPreview</code></span>
+    </div>
+    <nav class="jump-nav" aria-label="Sections">
+      <a href="#sec-a"><span class="zh">A · 入站引用块</span><span class="en">A · Incoming quote</span></a>
+      <a href="#sec-b"><span class="zh">B · 出站引用块</span><span class="en">B · Outgoing quote</span></a>
+      <a href="#sec-c"><span class="zh">C · Outbox</span><span class="en">C · Outbox</span></a>
+      <a href="#sec-d"><span class="zh">D · 回复条</span><span class="en">D · Reply bar</span></a>
+      <a href="#sec-e"><span class="zh">E · 详情页</span><span class="en">E · Details</span></a>
+      <a href="#sec-f"><span class="zh">F · 查看器</span><span class="en">F · Viewer</span></a>
+      <a href="#sec-g"><span class="zh">G · 320 / 200%</span><span class="en">G · 320 / 200%</span></a>
+      <a href="#sec-h"><span class="zh">H · 焦点</span><span class="en">H · Focus</span></a>
+      <a href="#sec-i"><span class="zh">I · 规格</span><span class="en">I · Spec</span></a>
+    </nav>
+    <div class="rule-strip">
+      <div class="rule-chip"><strong><span class="zh">只给图片加缩略图</span><span class="en">Photos only</span></strong><span><span class="zh">文本、语音引用保持现状；多图只取第 1 张，无九宫格/角标。</span><span class="en">Text and voice quotes stay as-is; multi-photo messages use only the first attachment, no grid or badge.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">就绪才可点</span><span class="en">Ready means clickable</span></strong><span><span class="zh">复用 downloads / 本地 seed；未就绪是 44×44 占位 tile，不显示破图。</span><span class="en">Reuses downloads / local seed; not-ready is a 44×44 placeholder tile, never a broken image.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">复用 MediaViewer</span><span class="en">Reuse MediaViewer</span></strong><span><span class="zh">定位被引用图片、可翻页；入站 ack，出站 view-only；返回/Esc 先关查看器回焦缩略图。</span><span class="en">Opens on the quoted photo and pages; inbound ack, outbound view-only; Back/Esc closes the viewer first and refocuses the thumbnail.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">不可用只有文本占位</span><span class="en">Unavailable is text-only</span></strong><span><span class="zh">缺失/过期/删除/未 reveal 显示 <code>Quoted message unavailable</code>；sealed 不下载不 reveal。</span><span class="en">Missing, expired, deleted or unrevealed targets show <code>Quoted message unavailable</code>; sealed targets never download or auto-reveal.</span></span></div>
+    </div>
+  </section>
+
+  <!-- ================= A · INCOMING QUOTE ================= -->
+  <section class="section" id="sec-a">
+    <h2><span class="zh">A · 聊天页引用块 · 入站气泡 <code>.msg.them</code></span><span class="en">A · Chat quote block · incoming bubble <code>.msg.them</code></span></h2>
+    <p class="lede"><span class="zh">对方气泡回复「您」发出的图片：<code>blockquote.msg-quote</code>（竖线 <code>--accent-ink</code>）→ 发送者 <code>You / 您</code> → <code>.msg-quote-body</code>（44×44 缩略图按钮或占位 tile + 摘要）。A1 可交互：点缩略图在帧内打开查看器，关闭/Esc 回到缩略图。</span><span class="en">A peer bubble replying to a photo you sent: <code>blockquote.msg-quote</code> (accent-ink rule) → sender <code>You</code> → <code>.msg-quote-body</code> (44×44 thumbnail button or placeholder tile + summary). A1 is interactive: tap the thumbnail to open the viewer inside the frame; Close/Esc returns to the thumbnail.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="ready" data-caption="1" data-idx="a1" data-live="1">
+        <figcaption><span class="tag signal">A1</span><span class="zh">入站引用块 · 图片就绪（带说明，可交互）</span><span class="en">Incoming quote · ready photo with caption (interactive)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh"><code>button.msg-quote-thumb[type=button][aria-label="预览引用的图片"]</code> 44×44、圆角 8、<code>object-fit: cover</code>、<code>--line</code> 边、<code>--surface-2</code> 底；摘要 <code>图片 · 海湾落日</code>；点击经 <code>openQuoteImage</code> 打开 <code>MediaViewer</code>（定位 2/4），关闭/Esc 回焦缩略图。</span><span class="en"><code>button.msg-quote-thumb[type=button][aria-label="Preview quoted photo"]</code> 44×44, radius 8, <code>object-fit: cover</code>, <code>--line</code> border, <code>--surface-2</code> fill; summary <code>Photo · Sunset over the bay</code>; tap opens <code>MediaViewer</code> via <code>openQuoteImage</code> (2/4), Close/Esc refocuses the thumbnail.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="ready" data-caption="0" data-idx="a2">
+        <figcaption><span class="tag">A2</span><span class="zh">入站引用块 · 图片就绪（无说明）</span><span class="en">Incoming quote · ready photo, no caption</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">caption 为空时摘要只显示 <code>Photo / 图片</code>，不留「 · 」；缩略图不替代标签，语音引用同样保留标签。</span><span class="en">With no caption the summary is just <code>Photo</code>, never a dangling dot; the thumbnail does not replace the label.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="placeholder" data-caption="1" data-idx="a3">
+        <figcaption><span class="tag">A3</span><span class="zh">入站引用块 · 缩略图未就绪（下载中）</span><span class="en">Incoming quote · thumbnail not ready (downloading)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">占位 <code>span.msg-quote-thumb.placeholder[aria-hidden="true"]</code>：同 44×44、圆角 8、<code>--line</code> 边 + 20px 图片图标 <code>--text-muted</code>；不是按钮、不在 Tab 序、不可点击；摘要照常显示。</span><span class="en">Placeholder <code>span.msg-quote-thumb.placeholder[aria-hidden="true"]</code>: same 44×44, radius 8, <code>--line</code> border + 20px photo icon in <code>--text-muted</code>; not a button, not in the tab order, not clickable; summary still shows.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="failed" data-caption="1" data-idx="a4">
+        <figcaption><span class="tag">A4</span><span class="zh">入站引用块 · 加载失败 / 媒体已清除</span><span class="en">Incoming quote · failed load / media cleared</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh"><code>downloads[previewId].phase === "failed"</code> 或缓存清除后回退占位 tile：无破图、无错误色、无 Retry；聊天页不自动重试（与气泡一致，入站可在查看器内 Retry）。</span><span class="en">When <code>downloads[previewId].phase === "failed"</code> or the cache clears, it falls back to the placeholder tile: no broken image, no error color, no Retry; the chat page does not auto-retry (same as bubbles; inbound can retry inside the viewer).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="unavailable" data-idx="a5">
+        <figcaption><span class="tag">A5</span><span class="zh">入站引用块 · 引用不可用（过期 / 删除 / 未 reveal）</span><span class="en">Incoming quote · unavailable (expired / deleted / unrevealed)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">目标缺失/已删/已过期/未知/未解密：仅中性文本 <code>Quoted message unavailable</code>，无缩略图、无占位 tile、无发送者；<code>aria-label</code> 同可见文本；不自动 reveal。</span><span class="en">Missing, deleted, expired, unknown or unrevealed target: neutral text <code>Quoted message unavailable</code> only, no thumbnail, no tile, no sender; <code>aria-label</code> equals the visible text; never auto-reveals.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="text" data-idx="a6">
+        <figcaption><span class="tag">A6</span><span class="zh">入站引用块 · 文本引用（对照，不变）</span><span class="en">Incoming quote · text quote (unchanged)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">文本引用 DOM 与现状一致：无 <code>.msg-quote-body</code>、无缩略图；<code>blockquote</code> 仍 inert（无 tabindex / 无点击 / 无 role=button）。</span><span class="en">Text quote DOM is unchanged: no <code>.msg-quote-body</code>, no thumbnail; the <code>blockquote</code> stays inert (no tabindex, no click, no role=button).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="voice" data-caption="1" data-idx="a7">
+        <figcaption><span class="tag">A7</span><span class="zh">入站引用块 · 语音引用（对照，不变）</span><span class="en">Incoming quote · voice quote (unchanged)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">语音引用仍为 <code>Voice · caption</code> / <code>Voice</code>，不做波形、不做缩略图、不显示时长。</span><span class="en">Voice quotes stay <code>Voice · caption</code> / <code>Voice</code>: no waveform, no thumbnail, no duration.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= B · OUTGOING QUOTE ================= -->
+  <section class="section" id="sec-b">
+    <h2><span class="zh">B · 聊天页引用块 · 出站气泡 <code>.msg.me</code>（亮青底）</span><span class="en">B · Chat quote block · outgoing bubble <code>.msg.me</code> (cyan)</span></h2>
+    <p class="lede"><span class="zh">自己气泡引用对方发来的图片：亮青 <code>#54EFD1</code> 上不得使用 <code>--accent-ink</code> 或 <code>--focus-ring</code>；缩略图占位/焦点环用 <code>--on-accent</code> 系颜色。B3 为键盘焦点态。</span><span class="en">Your bubble quoting a peer photo: on cyan <code>#54EFD1</code> never use <code>--accent-ink</code> or <code>--focus-ring</code>; the tile and focus ring use <code>--on-accent</code> derivatives. B3 shows keyboard focus.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-dir="out" data-quote="ready" data-caption="1" data-idx="b1">
+        <figcaption><span class="tag">B1</span><span class="zh">出站引用块 · 图片就绪</span><span class="en">Outgoing quote · ready photo</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">发送者 <code>Mia</code>（<code>--on-accent</code> 700）、摘要 <code>color-mix(on-accent 74%)</code>；缩略图 44×44 圆角 8 <code>cover</code>，<code>color-mix(on-accent 18%)</code> 边；带引用块的图片消息仍保留气泡底色/内边距（既有规则）。</span><span class="en">Sender <code>Mia</code> (<code>--on-accent</code> 700), summary <code>color-mix(on-accent 74%)</code>; thumbnail 44×44 radius 8 <code>cover</code> with a <code>color-mix(on-accent 18%)</code> border; a photo bubble with a quote keeps its fill/padding (existing rule).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="out" data-quote="placeholder" data-caption="1" data-idx="b2">
+        <figcaption><span class="tag">B2</span><span class="zh">出站引用块 · 缩略图未就绪占位</span><span class="en">Outgoing quote · not-ready placeholder</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">青底占位 tile：底 <code>color-mix(on-accent 10%)</code>、边 18%、图标 20px <code>color-mix(on-accent 72%)</code>（5.6:1）；不可点击、不在 Tab 序。</span><span class="en">Cyan placeholder tile: <code>color-mix(on-accent 10%)</code> fill, 18% border, 20px icon at <code>color-mix(on-accent 72%)</code> (5.6:1); not clickable, not in the tab order.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="out" data-quote="ready" data-caption="1" data-focus="1" data-idx="b3">
+        <figcaption><span class="tag">B3</span><span class="zh">出站引用块 · 缩略图键盘焦点</span><span class="en">Outgoing quote · thumbnail keyboard focus</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">Tab 顺序：气泡（<code>tabIndex=0</code>）→ 缩略图按钮 → 下一条；<code>:focus-visible</code> 2px <code>--on-accent</code> 环、offset 2px（覆盖全局 <code>--focus-ring</code>）；Enter/Space 原生触发，不触发消息菜单（<code>isMessageMenuKey</code> 只认 ContextMenu / Shift+F10）。</span><span class="en">Tab order: bubble (<code>tabIndex=0</code>) → thumbnail button → next row; <code>:focus-visible</code> 2px <code>--on-accent</code> ring, offset 2px (overrides the global <code>--focus-ring</code>); Enter/Space triggers natively and never opens the menu (<code>isMessageMenuKey</code> only handles ContextMenu / Shift+F10).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="out" data-quote="ready" data-caption="1" data-multi="1" data-idx="b4">
+        <figcaption><span class="tag">B4</span><span class="zh">出站引用块 · 多图消息只取第 1 张</span><span class="en">Outgoing quote · multi-photo message uses the first attachment only</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">被引用消息含多张图片时只取 <code>attachments[0]</code>；无九宫格、无数量角标；摘要仍 <code>Photo · caption</code>；第 1 个 attachment 非图片（如语音）则无缩略图。</span><span class="en">A multi-photo target contributes only <code>attachments[0]</code>; no grid, no count badge; summary stays <code>Photo · caption</code>; if the first attachment is not an image (e.g. voice) there is no thumbnail.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="out" data-quote="unavailable" data-idx="b5">
+        <figcaption><span class="tag">B5</span><span class="zh">出站引用块 · 引用不可用（青底）</span><span class="en">Outgoing quote · unavailable (cyan)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">仅文本占位（<code>color-mix(on-accent 72%)</code>），无缩略图无 tile；竖线 <code>color-mix(on-accent 35%)</code>。</span><span class="en">Text placeholder only (<code>color-mix(on-accent 72%)</code>), no thumbnail, no tile; rule at <code>color-mix(on-accent 35%)</code>.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= C · OUTBOX ================= -->
+  <section class="section" id="sec-c">
+    <h2><span class="zh">C · 乐观 outbox 气泡 <code>OutboxBubble</code></span><span class="en">C · Optimistic outbox bubble <code>OutboxBubble</code></span></h2>
+    <p class="lede"><span class="zh">尚未落库的出站气泡同样用共享 <code>QuoteBlock</code>：目标必为已落库消息，缩略图规则与持久化气泡一致；等待/发送中/失败重试/过期不影响引用块缩略图；长按 outbox 仍只弹「复制」1 项菜单。</span><span class="en">Queued outgoing bubbles share the same <code>QuoteBlock</code>: the target is always a persisted message, so the thumbnail rules match persisted bubbles. Waiting, sending, failed-retry and expired states do not change the quote thumbnail; long-press on outbox still shows the single Copy item.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-dir="out" data-outbox="waiting" data-quote="ready" data-caption="1" data-idx="c1">
+        <figcaption><span class="tag">C1</span><span class="zh">Outbox · 等待发送 · 缩略图就绪</span><span class="en">Outbox · queued · ready thumbnail</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">状态行 <code>Queued / 排队中</code> + 环形 loading；引用块缩略图可点（查看器定位目标图 2/4）；出站目标 view-only。</span><span class="en">Status <code>Queued</code> + spinner; the quote thumbnail is clickable (viewer opens on target 2/4); outbound target is view-only.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="out" data-outbox="failed" data-quote="ready" data-caption="1" data-idx="c2">
+        <figcaption><span class="tag">C2</span><span class="zh">Outbox · 失败可重试 · 缩略图就绪</span><span class="en">Outbox · failed, retryable · ready thumbnail</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">气泡左侧独立 <code>Retry / 重试</code>（44px 高）；状态 <code>Couldn’t send the photo. Try again. / 图片发送失败，请重试。</code>；重试保留引用与缩略图。</span><span class="en">Independent <code>Retry</code> left of the bubble (44px tall); status <code>Couldn’t send the photo. Try again.</code>; retry keeps the quote and its thumbnail.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="out" data-outbox="sending" data-quote="placeholder" data-caption="1" data-idx="c3">
+        <figcaption><span class="tag">C3</span><span class="zh">Outbox · 发送中 · 缩略图占位</span><span class="en">Outbox · sending · placeholder thumbnail</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">目标图片未就绪 → 占位 tile（不可点）；状态 <code>Sending… / 发送中…</code>；摘要照常。</span><span class="en">Target photo not ready → placeholder tile (not clickable); status <code>Sending…</code>; summary unchanged.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="out" data-outbox="failed" data-quote="unavailable" data-idx="c4">
+        <figcaption><span class="tag">C4</span><span class="zh">Outbox · 失败可重试 · 引用不可用</span><span class="en">Outbox · failed, retryable · unavailable quote</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">目标不可用（如已被删除/过期）→ 仅文本占位、无缩略图无 tile；<code>Retry</code> 仍在。</span><span class="en">Unavailable target (deleted or expired) → text placeholder only, no thumbnail, no tile; <code>Retry</code> remains.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= D · REPLY BAR ================= -->
+  <section class="section" id="sec-d">
+    <h2><span class="zh">D · 发送前回复条 <code>.composer-reply</code></span><span class="en">D · Pre-send reply bar <code>.composer-reply</code></span></h2>
+    <p class="lede"><span class="zh">回复条顺序：竖线 → 缩略图或占位 tile（仅图片目标）→ 文案列（发送者 + 摘要）→ <code>×</code>。缩略图与引用块缩略图同一规则、同一点击行为；<code>×</code> 取消保留草稿、发送门禁不变。D1 可交互。</span><span class="en">Reply-bar order: rule → thumbnail or placeholder tile (image targets only) → copy column (sender + summary) → <code>×</code>. The thumbnail follows the same rules and click behavior as the quote block; <code>×</code> keeps the draft and send gating is unchanged. D1 is interactive.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="reply" data-quote="ready" data-caption="1" data-idx="d1" data-live="1">
+        <figcaption><span class="tag signal">D1</span><span class="zh">回复条 · 图片目标就绪（可交互）</span><span class="en">Reply bar · ready photo target (interactive)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh"><code>button.composer-reply-thumb</code> 44×44、圆角 8、<code>align-self: center</code>；含缩略图时条高约 62px（44 + 8×2 + 1×2 边框）；点击开查看器（定位 2/4），关闭/Esc 回焦缩略图；不取消回复态、不清草稿。</span><span class="en"><code>button.composer-reply-thumb</code> 44×44, radius 8, <code>align-self: center</code>; the bar is about 62px tall with a thumbnail; tap opens the viewer (2/4) and Close/Esc refocuses the thumbnail without cancelling the reply or clearing the draft.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="reply" data-quote="placeholder" data-caption="1" data-idx="d2">
+        <figcaption><span class="tag">D2</span><span class="zh">回复条 · 图片目标占位（未下载 / 下载中）</span><span class="en">Reply bar · placeholder (not downloaded / downloading)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">占位 <code>span.composer-reply-thumb.placeholder[aria-hidden="true"]</code>：44×44、圆角 8、<code>--line</code> 边、<code>--surface-2</code> 底（浅色为 <code>--surface</code> 白底）+ 20px 图标；不可点、不可聚焦。</span><span class="en">Placeholder <code>span.composer-reply-thumb.placeholder[aria-hidden="true"]</code>: 44×44, radius 8, <code>--line</code> border, <code>--surface-2</code> fill (<code>--surface</code> white in light) + 20px icon; not clickable, not focusable.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="reply" data-quote="failed" data-caption="1" data-idx="d3">
+        <figcaption><span class="tag">D3</span><span class="zh">回复条 · 图片目标加载失败占位</span><span class="en">Reply bar · failed load placeholder</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">与 D2 同一占位（无破图、无错误色）；<code>×</code> 仍可取消、仍可发送（内核可本地打开）。</span><span class="en">Same placeholder as D2 (no broken image, no error color); <code>×</code> still cancels and sending still works (the core can open locally).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="reply" data-quote="unavailable" data-idx="d4">
+        <figcaption><span class="tag">D4</span><span class="zh">回复条 · 目标不可用</span><span class="en">Reply bar · unavailable target</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh"><code>replyTargetAvailable === false</code>：无缩略图、无占位 tile、不显示发送者；摘要位 <code>Quoted message unavailable</code>；仍可 <code>×</code> 取消、仍可发送。</span><span class="en"><code>replyTargetAvailable === false</code>: no thumbnail, no tile, no sender; the summary slot shows <code>Quoted message unavailable</code>; <code>×</code> and sending still work.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="reply" data-quote="text" data-idx="d5">
+        <figcaption><span class="tag">D5</span><span class="zh">回复条 · 文本目标（对照，不变）</span><span class="en">Reply bar · text target (unchanged)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">无缩略图；发送者 + 文本摘要 2 行省略；<code>role="group"</code> 不变。</span><span class="en">No thumbnail; sender + two-line clamped text summary; <code>role="group"</code> unchanged.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="reply" data-quote="voice" data-caption="1" data-idx="d6">
+        <figcaption><span class="tag">D6</span><span class="zh">回复条 · 语音目标（对照，不变）</span><span class="en">Reply bar · voice target (unchanged)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">无缩略图、无波形：<code>Voice · caption</code> / <code>Voice</code>。</span><span class="en">No thumbnail, no waveform: <code>Voice · caption</code> / <code>Voice</code>.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="reply" data-quote="ready" data-caption="1" data-keyboard="1" data-idx="d7">
+        <figcaption><span class="tag">D7</span><span class="zh">回复条 · 键盘弹起</span><span class="en">Reply bar · keyboard open</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">回复条在输入行上方、键盘上方；缩略图 44×44 不压缩；输入胶囊收缩、发送按钮保留。</span><span class="en">The reply bar sits above the input row and the keyboard; the 44×44 thumbnail never shrinks; the input pill shrinks and the send button stays.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= E · DETAILS ================= -->
+  <section class="section" id="sec-e">
+    <h2><span class="zh">E · 消息详情页 <code>MessageDetails</code> 顶部引用块</span><span class="en">E · Message details top quote block</span></h2>
+    <p class="lede"><span class="zh">与聊天页共用 <code>QuoteBlock</code>；详情页只读缓存、不预取、不调用 <code>startDownload</code>：已就绪 → 可点击缩略图（点击打开查看器覆盖在详情页上）；未就绪 → 占位 tile；不可用 → 文本占位。外层 sealed 未 reveal 时无引用块，手动 reveal 后按 effective <code>replyTo</code> 出现（E4 → E5）。</span><span class="en">Shares <code>QuoteBlock</code> with the chat page; the details page is cache-only and never prefetches or calls <code>startDownload</code>: ready → clickable thumbnail (opens the viewer over details); not ready → placeholder tile; unavailable → text placeholder. A sealed outer message shows no quote until manually revealed, then follows the effective <code>replyTo</code> (E4 → E5).</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="details" data-dir="in" data-quote="ready" data-caption="1" data-idx="e1">
+        <figcaption><span class="tag">E1</span><span class="zh">详情 · 入站消息顶部引用块缩略图就绪（已缓存）</span><span class="en">Details · incoming message, ready quote thumbnail (cached)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">顶部气泡复用聊天页样式；缩略图按钮可点 → 查看器（z 60）覆盖详情页（z 50）；元数据卡/操作卡不变。</span><span class="en">The top bubble mirrors the chat page; the thumbnail button opens the viewer (z 60) over details (z 50); metadata and action cards are unchanged.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="details" data-dir="out" data-quote="ready" data-caption="1" data-idx="e2">
+        <figcaption><span class="tag">E2</span><span class="zh">详情 · 出站消息顶部引用块缩略图就绪（青底）</span><span class="en">Details · outgoing message, ready quote thumbnail (cyan)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">出站气泡青底上的缩略图/占位/焦点环全部用 <code>--on-accent</code> 系；元数据含服务端接收时间（既有规则）。</span><span class="en">On the cyan outgoing bubble the thumbnail, tile and focus ring all use <code>--on-accent</code> derivatives; metadata includes the server receive time (existing rule).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="details" data-dir="in" data-quote="placeholder" data-caption="1" data-idx="e3">
+        <figcaption><span class="tag">E3</span><span class="zh">详情 · 引用图片未就绪（占位，不自动下载）</span><span class="en">Details · quoted photo not cached (placeholder, no download)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">遵循 B1：详情页不调用 <code>startDownload</code>、不预取；无加载中态；占位 tile 不可点；若此前在聊天页缓存就绪则直接显示缩略图。</span><span class="en">Per B1 the details page never calls <code>startDownload</code> or prefetches; there is no loading state; the tile is not clickable; if the chat page already cached it, the thumbnail shows instead.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="details" data-dir="in" data-sealed="1" data-idx="e4">
+        <figcaption><span class="tag">E4</span><span class="zh">详情 · 外层 sealed 未 reveal（无引用块）</span><span class="en">Details · sealed outer message, unrevealed (no quote)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">自动解密关闭：信封态 <code>Encrypted message / Tap to show</code>；不显示引用块、不显示缩略图、不自动 reveal、不触发下载；「复制消息」禁用（既有）。</span><span class="en">Auto-decrypt off: envelope state <code>Encrypted message / Tap to show</code>; no quote, no thumbnail, no auto-reveal, no download; Copy message disabled (existing).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="details" data-dir="in" data-quote="ready" data-caption="1" data-revealed="1" data-idx="e5">
+        <figcaption><span class="tag">E5</span><span class="zh">详情 · 手动 reveal 后引用块出现（缩略图就绪）</span><span class="en">Details · after manual reveal, quote appears with ready thumbnail</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">用户点按信封 reveal 后：正文显示、引用块按 effective <code>replyTo</code> 出现；目标图片缓存/seed 已就绪 → 缩略图可点，否则占位 tile（不自动下载目标）。</span><span class="en">After the user taps to reveal: body shows and the quote follows the effective <code>replyTo</code>; if the target photo is cached/seeded the thumbnail is clickable, otherwise a placeholder tile (never auto-downloads the target).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="details" data-dir="in" data-quote="unavailable" data-idx="e6">
+        <figcaption><span class="tag">E6</span><span class="zh">详情 · 引用不可用</span><span class="en">Details · unavailable quote</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">目标缺失/过期/删除/未知 → 仅文本占位，无缩略图无 tile。</span><span class="en">Missing, expired, deleted or unknown target → text placeholder only, no thumbnail, no tile.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= F · VIEWER ================= -->
+  <section class="section" id="sec-f">
+    <h2><span class="zh">F · 预览遮罩（复用 <code>MediaViewer</code>）</span><span class="en">F · Preview overlay (reuses <code>MediaViewer</code>)</span></h2>
+    <p class="lede"><span class="zh">查看器视觉与行为完全沿用现有组件：页表 = 会话中 URL 已就绪的图片消息（渲染顺序，每条消息只算第 1 个 attachment）；初始页 = 被引用目标消息；可翻页；入站目标 <code>ack</code> / 出站目标 <code>view</code>；返回/Esc 先关查看器并回焦打开它的缩略图按钮。</span><span class="en">Viewer visuals and behavior are unchanged: the page list is every photo message with a ready URL in render order (one entry per message, first attachment only); the initial page is the quoted target; paging works; inbound targets use <code>ack</code>, outbound targets <code>view</code>; Back/Esc closes the viewer first and refocuses the thumbnail that opened it.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="viewer" data-origin="chat-in" data-pos="2" data-total="4" data-photo="1" data-idx="f1">
+        <figcaption><span class="tag">F1</span><span class="zh">查看器 · 来自入站引用缩略图（定位 2 / 4）</span><span class="en">Viewer · opened from an incoming quote thumbnail (2 / 4)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">页表与点气泡图片打开一致；初始页 = 目标消息（2 / 4）；标题 <code>Photo</code>、关闭 ×、上一张/下一张、页码、缩放提示与隐私说明均为既有组件；入站原图按 <code>ack</code> 获取。</span><span class="en">Same page list as tapping a bubble photo; initial page is the target (2 / 4); title <code>Photo</code>, close ×, Previous/Next, position, zoom hint and privacy note all come from the existing component; the inbound original is fetched with <code>ack</code>.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="viewer" data-origin="chat-out" data-pos="2" data-total="4" data-photo="1" data-idx="f2">
+        <figcaption><span class="tag">F2</span><span class="zh">查看器 · 来自出站引用缩略图（view-only）</span><span class="en">Viewer · opened from an outgoing quote thumbnail (view-only)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">出站目标原图按 <code>view</code> 模式获取，失败不显示 Retry；仅预览可看；<code>retryable=false</code>。</span><span class="en">Outbound targets fetch the original in <code>view</code> mode with no Retry on failure; the preview stays visible; <code>retryable=false</code>.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="viewer" data-origin="reply" data-pos="2" data-total="4" data-photo="1" data-idx="f3">
+        <figcaption><span class="tag">F3</span><span class="zh">查看器 · 来自回复条缩略图</span><span class="en">Viewer · opened from the reply-bar thumbnail</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">覆盖在聊天页上；回复态与草稿保持不变；关闭/Esc 回焦回复条缩略图（不聚焦气泡图片）。</span><span class="en">Covers the chat page; the reply state and draft stay intact; Close/Esc refocuses the reply-bar thumbnail (not the bubble photo).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="viewer" data-origin="details" data-pos="2" data-total="4" data-photo="1" data-idx="f4">
+        <figcaption><span class="tag">F4</span><span class="zh">查看器 · 来自详情页引用缩略图（覆盖详情页）</span><span class="en">Viewer · opened from a details quote thumbnail (over details)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">查看器 <code>z-index: 60</code> 覆盖详情页 <code>z-index: 50</code>；详情页 <code>useDialogFocus</code> 在查看器打开期间挂起；第一次返回/Esc 只关查看器并回焦缩略图（详情仍在），第二次返回才关详情。</span><span class="en">The viewer (<code>z-index: 60</code>) covers details (<code>z-index: 50</code>); the details <code>useDialogFocus</code> is suspended while the viewer is open; the first Back/Esc closes only the viewer and refocuses the thumbnail (details stays), the second closes details.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="viewer" data-origin="chat-in" data-pos="3" data-total="4" data-photo="3" data-idx="f5">
+        <figcaption><span class="tag">F5</span><span class="zh">查看器 · 翻页到相邻图片（3 / 4）</span><span class="en">Viewer · paged to a neighbouring photo (3 / 4)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">左右滑动/按钮切换；相邻页原图按该条方向获取（入站 <code>ack</code> / 出站 <code>view</code>）；两端夹紧不循环；关闭后仍回焦最初打开它的缩略图。</span><span class="en">Swipe or buttons page through; each neighbour fetches its original by its own direction (inbound <code>ack</code> / outbound <code>view</code>); clamped at both ends; closing still refocuses the thumbnail that opened the viewer.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="viewer" data-origin="chat-in" data-pos="2" data-total="4" data-photo="1" data-failed="1" data-idx="f6">
+        <figcaption><span class="tag">F6</span><span class="zh">查看器 · 入站原图加载失败（失败条 + Retry）</span><span class="en">Viewer · inbound original failed (notice + Retry)</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">既有 <code>failureNotice</code>：<code>Couldn’t load this photo. / 图片加载失败。</code> + <code>Retry</code>（仅入站 <code>retryable</code> 且非 <code>isMediaGone</code>）；预览仍显示。</span><span class="en">Existing <code>failureNotice</code>: <code>Couldn’t load this photo.</code> + <code>Retry</code> (inbound <code>retryable</code> only, not <code>isMediaGone</code>); the preview stays visible.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= G · RESPONSIVE ================= -->
+  <section class="section" id="sec-g">
+    <h2><span class="zh">G · 320px 宽 / 200% 字号</span><span class="en">G · 320px width / 200% text</span></h2>
+    <p class="lede"><span class="zh">G1–G3 为 320×568 窄屏；G4–G6 固定 200% 便于对照（工具栏 200% 可切换全部帧）。缩略图/占位 tile 固定 44×44 不随字号缩放（与图标字形一致）；摘要仍 2 行 clamp；不横向溢出。</span><span class="en">G1–G3 use the 320×568 narrow screen; G4–G6 are fixed at 200% for comparison (the toolbar 200% toggle scales every frame). Thumbnails and placeholder tiles stay 44×44 and never scale with text (like icon glyphs); summaries stay clamped to two lines; no horizontal overflow.</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="ready" data-caption="1" data-idx="g1">
+        <figcaption><span class="tag">G1</span><span class="zh">320px · 入站气泡图片引用</span><span class="en">320px · incoming bubble with quoted photo</span></figcaption>
+        <div class="phone narrow"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">气泡 78%（约 250px）内：44 缩略图 + 8 gap 后摘要约 160px，2 行省略；不横向溢出。</span><span class="en">Inside a 78% bubble (about 250px): 44 thumbnail + 8 gap leaves about 160px for the two-line summary; no horizontal overflow.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="reply" data-quote="ready" data-caption="1" data-idx="g2">
+        <figcaption><span class="tag">G2</span><span class="zh">320px · 回复条</span><span class="en">320px · reply bar</span></figcaption>
+        <div class="phone narrow"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">竖线 3 + 缩略图 44 + <code>×</code> 44 + gaps 30 + padding 20 → 文案列约 155px；缩略图与 × 不压缩。</span><span class="en">Rule 3 + thumbnail 44 + <code>×</code> 44 + gaps 30 + padding 20 leaves about 155px for the copy column; the thumbnail and × never shrink.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="details" data-dir="in" data-quote="ready" data-caption="1" data-idx="g3">
+        <figcaption><span class="tag">G3</span><span class="zh">320px · 详情页引用块</span><span class="en">320px · details quote block</span></figcaption>
+        <div class="phone narrow"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">顶部气泡、元数据卡、操作卡均不横向溢出；地址等宽折行（既有）。</span><span class="en">Top bubble, metadata card and action card never overflow; the monospace address wraps (existing).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="ready" data-caption="1" data-idx="g4">
+        <figcaption><span class="tag">G4</span><span class="zh">200% · 引用块</span><span class="en">200% · quote block</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">缩略图仍 44×44；发送者 12→24、摘要 13→26；行高随内容增长，摘要仍 2 行 clamp（DOM 全文可读）。</span><span class="en">Thumbnail stays 44×44; sender 12→24, summary 13→26; rows grow with content and the summary stays clamped to two lines (full text readable in the DOM).</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="reply" data-quote="ready" data-caption="1" data-idx="g5">
+        <figcaption><span class="tag">G5</span><span class="zh">200% · 回复条</span><span class="en">200% · reply bar</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">回复条随文案增高；缩略图 44×44；<code>×</code> 44×44；不溢出。</span><span class="en">The reply bar grows with its copy; thumbnail 44×44; <code>×</code> 44×44; no overflow.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="details" data-dir="in" data-quote="ready" data-caption="1" data-idx="g6">
+        <figcaption><span class="tag">G6</span><span class="zh">200% · 详情页</span><span class="en">200% · details</span></figcaption>
+        <div class="phone"><div class="screen fs-200"></div></div>
+        <p class="frame-note"><span class="zh">引用块/元数据/操作卡换行增高；页面纵向滚动。</span><span class="en">Quote block, metadata and actions wrap and grow; the page scrolls vertically.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= H · FOCUS ================= -->
+  <section class="section" id="sec-h">
+    <h2><span class="zh">H · 焦点与键盘</span><span class="en">H · Focus &amp; keyboard</span></h2>
+    <p class="lede"><span class="zh">只有就绪缩略图按钮可聚焦；文本/语音引用块与占位 tile 不在 Tab 序。焦点环 2px、offset 2px；出站气泡内用 <code>--on-accent</code>（见 B3）。</span><span class="en">Only a ready thumbnail button is focusable; text/voice quotes and placeholder tiles are not tab stops. Focus ring 2px with 2px offset; inside outgoing bubbles it uses <code>--on-accent</code> (see B3).</span></p>
+    <div class="frames">
+      <figure class="frame" data-screen="chat" data-dir="in" data-quote="ready" data-caption="1" data-focus="1" data-idx="h1">
+        <figcaption><span class="tag">H1</span><span class="zh">入站引用块 · 缩略图 Tab 焦点</span><span class="en">Incoming quote · thumbnail tab focus</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh"><code>:focus-visible</code> 2px <code>--focus-ring</code>、offset 2px；Tab 顺序：气泡 → 缩略图按钮 → 下一条；Enter/Space 打开查看器；<code>blockquote</code> 自身不聚焦。</span><span class="en"><code>:focus-visible</code> 2px <code>--focus-ring</code>, offset 2px; Tab order: bubble → thumbnail button → next row; Enter/Space opens the viewer; the <code>blockquote</code> itself is never focused.</span></p>
+      </figure>
+
+      <figure class="frame" data-screen="details" data-dir="in" data-quote="ready" data-caption="1" data-focus="1" data-idx="h2">
+        <figcaption><span class="tag">H2</span><span class="zh">详情页 · 缩略图 Tab 焦点</span><span class="en">Details · thumbnail tab focus</span></figcaption>
+        <div class="phone"><div class="screen"></div></div>
+        <p class="frame-note"><span class="zh">详情页 Tab 顺序：返回 → 缩略图按钮 → 元数据/操作按钮；Enter 打开查看器（覆盖详情页）；Esc 先关查看器并回焦缩略图。</span><span class="en">Details tab order: Back → thumbnail button → metadata/action buttons; Enter opens the viewer over details; Esc closes the viewer first and refocuses the thumbnail.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= I · SPEC ================= -->
+  <section class="section" id="sec-i">
+    <h2><span class="zh">I · 规格摘要与令牌</span><span class="en">I · Spec summary &amp; tokens</span></h2>
+    <div class="spec-grid">
+      <div class="spec-card">
+        <h3><span class="zh">尺寸与布局</span><span class="en">Size &amp; layout</span></h3>
+        <ul>
+          <li><span class="zh">缩略图 / 占位 tile：44×44，圆角 8，<code>object-fit: cover</code>，不随字号缩放。</span><span class="en">Thumbnail / placeholder tile: 44×44, radius 8, <code>object-fit: cover</code>, never scales with text.</span></li>
+          <li><span class="zh">引用块：<code>.msg-quote-body</code> flex 行、center、gap 8；摘要 <code>flex: 1 1 auto; min-width: 0</code> 仍 2 行 clamp。</span><span class="en">Quote block: <code>.msg-quote-body</code> flex row, centered, gap 8; summary <code>flex: 1 1 auto; min-width: 0</code> still clamped to two lines.</span></li>
+          <li><span class="zh">回复条：竖线 → 缩略图（<code>align-self: center</code>）→ 文案列 → ×；含缩略图约 62px 高。</span><span class="en">Reply bar: rule → thumbnail (<code>align-self: center</code>) → copy column → ×; about 60px tall with a thumbnail.</span></li>
+          <li><span class="zh">占位图标：20×20 描边 1.7 圆头（与详情页图片占位同形）。</span><span class="en">Placeholder icon: 20×20, stroke 1.7 round (same shape as the details photo placeholder).</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">颜色（语义 token）</span><span class="en">Color (semantic tokens)</span></h3>
+        <ul>
+          <li><span class="zh">对方气泡 / 详情 / 回复条：tile 底 <code>--surface-2</code>（回复条浅色 <code>--surface</code>）、边 <code>--line</code>、图标 <code>--text-muted</code>。</span><span class="en">Incoming / details / reply bar: tile fill <code>--surface-2</code> (<code>--surface</code> in light reply bar), border <code>--line</code>, icon <code>--text-muted</code>.</span></li>
+          <li><span class="zh">出站气泡 <code>.msg.me</code>：底 <code>color-mix(on-accent 10%)</code>、边 18%、图标 72%、焦点环 <code>--on-accent</code>。</span><span class="en">Outgoing bubble <code>.msg.me</code>: fill <code>color-mix(on-accent 10%)</code>, border 18%, icon 72%, focus ring <code>--on-accent</code>.</span></li>
+          <li><span class="zh">无硬编码色、无新增主题 token。</span><span class="en">No hardcoded colors, no new theme tokens.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">状态与门控</span><span class="en">States &amp; gating</span></h3>
+        <ul>
+          <li><span class="zh">就绪 = <code>viewWithLocalCopy(downloads[previewId], seed).phase === "ready"</code>。</span><span class="en">Ready = <code>viewWithLocalCopy(downloads[previewId], seed).phase === "ready"</code>.</span></li>
+          <li><span class="zh">未就绪/失败/清除 → 占位 tile（不可点）；目标不可用 → 文本占位（无 tile）。</span><span class="en">Not ready / failed / cleared → placeholder tile (not clickable); unavailable target → text placeholder (no tile).</span></li>
+          <li><span class="zh">sealed 未 reveal：不显示缩略图、不下载、不自动 reveal；reveal 后更新。</span><span class="en">Sealed unrevealed: no thumbnail, no download, no auto-reveal; updates after reveal.</span></li>
+          <li><span class="zh">聊天页可见预取（2 并发，入站 <code>ack</code> / 出站 <code>view</code>）；详情页不预取。</span><span class="en">Chat-page visible prefetch (2 slots, inbound <code>ack</code> / outbound <code>view</code>); details never prefetches.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">无障碍与返回</span><span class="en">A11y &amp; back</span></h3>
+        <ul>
+          <li><span class="zh">缩略图按钮 <code>aria-label = chat.quotePhotoPreview</code>（<code>Preview quoted photo</code> /「预览引用的图片」）；<code>img alt=""</code>；占位 <code>aria-hidden</code>。</span><span class="en">Thumbnail button <code>aria-label = chat.quotePhotoPreview</code> (<code>Preview quoted photo</code>); <code>img alt=""</code>; placeholder <code>aria-hidden</code>.</span></li>
+          <li><span class="zh"><code>blockquote</code> 仍 inert；仅缩略图按钮可聚焦/Enter/Space。</span><span class="en">The <code>blockquote</code> stays inert; only the thumbnail button focuses and handles Enter/Space.</span></li>
+          <li><span class="zh">返回/Esc 优先级：查看器 → 详情页 → 会话；关闭后回焦打开它的缩略图。</span><span class="en">Back/Esc priority: viewer → details → chat; closing refocuses the thumbnail that opened it.</span></li>
+          <li><span class="zh">长按缩略图仍弹消息菜单；<code>pressSuppressed()</code> 防误开查看器。</span><span class="en">Long-pressing a thumbnail still opens the message menu; <code>pressSuppressed()</code> prevents stray viewer opens.</span></li>
+        </ul>
+      </div>
+    </div>
+    <table class="spec-table">
+      <thead>
+        <tr><th><span class="zh">对比度（按占位 tile 实际合成色实测）</span><span class="en">Contrast (measured on the composed tile colors)</span></th><th><span class="zh">深色</span><span class="en">Dark</span></th><th><span class="zh">浅色</span><span class="en">Light</span></th><th><span class="zh">结论</span><span class="en">Result</span></th></tr>
+      </thead>
+      <tbody>
+        <tr><td><span class="zh">占位图标 <code>--text-muted</code> 对占位 tile 底（<code>--surface-2</code> 叠气泡底）</span><span class="en">Placeholder icon <code>--text-muted</code> on the placeholder tile (<code>--surface-2</code> over bubble)</span></td><td>4.6:1</td><td>5.6:1</td><td><span class="zh">≥ 4.5:1</span><span class="en">≥ 4.5:1</span></td></tr>
+        <tr><td><span class="zh">出站占位图标 <code>on-accent 72%</code> 对出站占位 tile（<code>on-accent 10%</code> 叠 <code>#54EFD1</code>）</span><span class="en">Outgoing placeholder icon <code>on-accent 72%</code> on the outgoing tile (<code>on-accent 10%</code> over <code>#54EFD1</code>)</span></td><td>5.6:1</td><td>5.6:1</td><td><span class="zh">≥ 4.5:1</span><span class="en">≥ 4.5:1</span></td></tr>
+        <tr><td><span class="zh">出站焦点环 <code>--on-accent</code> 对 <code>#54EFD1</code></span><span class="en">Outgoing focus ring <code>--on-accent</code> on <code>#54EFD1</code></span></td><td>13:1</td><td>13:1</td><td><span class="zh">焦点可见</span><span class="en">Visible focus</span></td></tr>
+        <tr><td><span class="zh">回复条占位图标（深色 tile / 浅色白 tile）</span><span class="en">Reply-bar placeholder icon (dark tile / light white tile)</span></td><td>5.0:1</td><td>6.4:1</td><td><span class="zh">≥ 4.5:1</span><span class="en">≥ 4.5:1</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var THEME = "dark";
+  var LANG = "zh";
+  var FS = "1";
+
+  function L(zh, en) { return LANG === "zh" ? zh : en; }
+  function T(zh, en) { return '<span class="zh">' + zh + '</span><span class="en">' + en + '</span>'; }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function photoUri(a, b, c, variant) {
+    var shapes = variant === 1
+      ? '<circle cx="86" cy="30" r="12" fill="' + c + '" opacity=".9"/><path d="M0 92 L34 58 L60 82 L84 62 L120 96 L120 120 L0 120 Z" fill="' + c + '" opacity=".42"/><path d="M0 104 L30 84 L56 100 L90 78 L120 104 L120 120 L0 120 Z" fill="' + c + '" opacity=".3"/>'
+      : variant === 2
+        ? '<circle cx="34" cy="34" r="14" fill="' + c + '" opacity=".85"/><path d="M0 96 L40 54 L70 84 L96 60 L120 88 L120 120 L0 120 Z" fill="' + c + '" opacity=".5"/><path d="M0 108 L120 108 L120 120 L0 120 Z" fill="' + c + '" opacity=".35"/>'
+        : variant === 3
+          ? '<rect x="14" y="46" width="14" height="60" fill="' + c + '" opacity=".45"/><rect x="36" y="28" width="18" height="78" fill="' + c + '" opacity=".6"/><rect x="62" y="52" width="14" height="54" fill="' + c + '" opacity=".45"/><rect x="84" y="20" width="20" height="86" fill="' + c + '" opacity=".65"/><circle cx="92" cy="16" r="6" fill="' + c + '" opacity=".85"/>'
+          : '<circle cx="60" cy="42" r="18" fill="' + c + '" opacity=".8"/><path d="M0 110 L36 76 L60 96 L86 70 L120 102 L120 120 L0 120 Z" fill="' + c + '" opacity=".45"/>';
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="' + a + '"/><stop offset="1" stop-color="' + b + '"/></linearGradient></defs><rect width="120" height="120" fill="url(#g)"/>' + shapes + '</svg>';
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
+  var PHOTO = {
+    1: photoUri("#1d4e5c", "#0b2233", "#f6c177", 1),
+    2: photoUri("#284a7a", "#101c36", "#9ad7ff", 2),
+    3: photoUri("#3a2352", "#0d1024", "#ffcf7a", 3),
+    4: photoUri("#1f5a48", "#0c231e", "#b7f0d6", 4)
+  };
+
+  var ICON = {
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+    close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+    photo: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-5 4 4 2.5-2.5L20 17"/></svg>',
+    prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+    next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
+    send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M6.5 9.5 12 4l5.5 5.5"/></svg>',
+    reply: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a7 7 0 0 1 7 7v-1"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+    clock: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/></svg>',
+    check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+    check2: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 12.5 4.5 4.5L15 7.5"/><path d="m10 17 1 1L21 8"/></svg>',
+    fail: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg>',
+    spinner: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>'
+  };
+
+  var S = {
+    peerName: function () { return T("小满", "Mia"); },
+    peerInitial: function () { return L("满", "M"); },
+    you: function () { return T("您", "You"); },
+    photo: function () { return T("图片", "Photo"); },
+    voice: function () { return T("语音", "Voice"); },
+    photoCaption: function () { return T("图片 · 海湾落日", "Photo · Sunset over the bay"); },
+    voiceCaption: function () { return T("语音 · 海边风声", "Voice · Ocean breeze"); },
+    textQuote: function () { return T("明天一起去看海吗？", "Want to hit the beach tomorrow?"); },
+    unavailable: function () { return T("引用的消息不可用", "Quoted message unavailable"); },
+    replyBody: function () { return T("太美了！", "So pretty!"); },
+    lookAtPhoto: function () { return T("看看这张海边的照片", "Look at this photo from the coast"); },
+    msgDetails: function () { return T("消息详情", "Message details"); },
+    from: function () { return T("发送自", "From"); },
+    sentAt: function () { return T("发送时间", "Sent at"); },
+    status: function () { return T("状态", "Status"); },
+    receivedByServer: function () { return T("服务端接收时间", "Received by server"); },
+    received: function () { return T("已接收", "Received"); },
+    sent: function () { return T("已发送", "Sent"); },
+    delivered: function () { return T("已送达", "Delivered"); },
+    reply: function () { return T("回复", "Reply"); },
+    copyMessage: function () { return T("复制消息", "Copy message"); },
+    retry: function () { return T("重试", "Retry"); },
+    cancelReply: function () { return L("取消回复", "Cancel reply"); },
+    previewPhoto: function () { return L("预览引用的图片", "Preview quoted photo"); },
+    close: function () { return L("关闭", "Close"); },
+    back: function () { return L("返回", "Back"); },
+    envelopeTitle: function () { return T("加密消息", "Encrypted message"); },
+    envelopeSub: function () { return T("点按显示", "Tap to show"); },
+    draftPlaceholder: function () { return T("输入消息…", "Message…"); },
+    sentAtValue: function () { return T("2027年1月2日 14:33", "Jan 2, 2027, 2:33 PM"); },
+    receivedValue: function () { return T("2027年1月2日 14:33", "Jan 2, 2027, 2:33 PM"); },
+    peerAddress: function () { return "KL1QYP7X9F2PEEREXAMPLE00000000000000000000000000000000000000"; },
+    ownAddress: function () { return "KL1MYINFOEXAMPLE00000000000000000000000000000000000000000000"; },
+    zoomHintBrowse: function () { return T("双指缩放 · 左右滑动浏览", "Pinch to zoom · Swipe to browse"); },
+    privacyNote: function () { return T("服务器副本在发送 7 天后删除，或对方确认收到后提前删除。", "Server copies are deleted 7 days after sending, or earlier once the recipient confirms."); },
+    mediaLoadFailed: function () { return T("图片加载失败。", "Couldn’t load this photo."); }
+  };
+
+  function quoteBlock(o) {
+    var senderName = o.sender === "you" ? "You" : "Mia";
+    var aria = o.sender === "you"
+      ? L("引用 您 的消息", "Quoted message from You")
+      : L("引用 " + senderName + " 的消息", "Quoted message from " + senderName);
+    if (o.kind === "unavailable") {
+      return '<blockquote class="msg-quote unavailable" aria-label="' + esc(L("引用的消息不可用", "Quoted message unavailable")) + '"><span class="msg-quote-text">' + S.unavailable() + '</span></blockquote>';
+    }
+    var senderLabel = o.sender === "you" ? S.you() : S.peerName();
+    var summary;
+    if (o.kind === "text") summary = S.textQuote();
+    else if (o.kind === "voice") summary = o.caption === false ? S.voice() : S.voiceCaption();
+    else summary = o.caption === false ? S.photo() : S.photoCaption();
+    var body;
+    if (o.kind === "text" || o.kind === "voice") {
+      body = '<span class="msg-quote-text">' + summary + '</span>';
+    } else {
+      var tile;
+      if (o.kind === "ready") {
+        tile = '<button type="button" class="msg-quote-thumb' + (o.focus ? " is-focus" : "") + '" aria-label="' + esc(S.previewPhoto()) + '" data-act="' + (o.live ? "open-viewer" : "noop") + '"><img src="' + PHOTO[o.photo || 1] + '" alt=""></button>';
+      } else {
+        tile = '<span class="msg-quote-thumb placeholder" aria-hidden="true">' + ICON.photo + '</span>';
+      }
+      body = '<span class="msg-quote-body">' + tile + '<span class="msg-quote-text">' + summary + '</span></span>';
+    }
+    return '<blockquote class="msg-quote" aria-label="' + esc(aria) + '"><span class="msg-quote-sender">' + senderLabel + '</span>' + body + '</blockquote>';
+  }
+
+  function chatHead() {
+    return '<div class="chat-head">' +
+      '<button class="icon-btn" type="button" aria-label="' + esc(S.back()) + '" data-act="noop">' + ICON.back + '</button>' +
+      '<span class="chat-avatar" aria-hidden="true">' + S.peerInitial() + '</span>' +
+      '<div class="chat-head-text"><span class="chat-head-name">' + S.peerName() + '</span><span class="chat-head-sub mono">KL1QYP…7X9F2</span></div>' +
+      '</div>';
+  }
+
+  function composerRow() {
+    return '<div class="composer-pill">' + S.draftPlaceholder() + '</div>' +
+      '<button class="composer-send" type="button" aria-label="' + esc(L("发送", "Send")) + '" data-act="noop">' + ICON.send + '</button>';
+  }
+
+  function cancelBtn() {
+    return '<button class="composer-reply-cancel" type="button" aria-label="' + esc(S.cancelReply()) + '" data-act="noop">' + ICON.close + '</button>';
+  }
+
+  function replyBar(o) {
+    if (o.kind === "unavailable") {
+      return '<div class="composer-reply unavailable" role="group">' +
+        '<span class="composer-reply-bar" aria-hidden="true"></span>' +
+        '<div class="composer-reply-copy"><span class="composer-reply-text">' + S.unavailable() + '</span></div>' +
+        cancelBtn() + '</div>';
+    }
+    var summary;
+    if (o.kind === "text") summary = S.textQuote();
+    else if (o.kind === "voice") summary = o.caption === false ? S.voice() : S.voiceCaption();
+    else summary = o.caption === false ? S.photo() : S.photoCaption();
+    var thumb = "";
+    if (o.kind === "ready") {
+      thumb = '<button type="button" class="composer-reply-thumb' + (o.focus ? " is-focus" : "") + '" aria-label="' + esc(S.previewPhoto()) + '" data-act="' + (o.live ? "open-viewer" : "noop") + '"><img src="' + PHOTO[o.photo || 1] + '" alt=""></button>';
+    } else if (o.kind === "placeholder" || o.kind === "failed") {
+      thumb = '<span class="composer-reply-thumb placeholder" aria-hidden="true">' + ICON.photo + '</span>';
+    }
+    return '<div class="composer-reply" role="group">' +
+      '<span class="composer-reply-bar" aria-hidden="true"></span>' + thumb +
+      '<div class="composer-reply-copy"><span class="composer-reply-sender">' + S.peerName() + '</span><span class="composer-reply-text">' + summary + '</span></div>' +
+      cancelBtn() + '</div>';
+  }
+
+  function outboxBubble(o) {
+    var state = o.state;
+    var label = state === "waiting"
+      ? T("排队中", "Queued")
+      : state === "sending"
+        ? T("发送中…", "Sending…")
+        : T("图片发送失败，请重试。", "Couldn’t send the photo. Try again.");
+    var retry = state === "failed"
+      ? '<button class="ghost msg-retry" type="button" data-act="noop">' + S.retry() + '</button>'
+      : "";
+    var statusClass = state === "failed" ? "failed" : "sending";
+    var icon = state === "failed" ? ICON.fail : ICON.spinner;
+    return '<div class="msg-row me outbox-row outbox-image">' +
+      '<div class="msg-line">' + retry +
+      '<div class="msg me outbox-bubble">' +
+      quoteBlock({ kind: o.kind, sender: "peer", caption: o.caption, photo: 1 }) +
+      '<div class="body">' + S.replyBody() + '</div>' +
+      '</div></div>' +
+      '<div class="msg-meta"><span class="msg-time">14:34</span><span class="msg-status ' + statusClass + '"><span class="status-text">' + label + '</span>' + icon + '</span></div>' +
+      '</div>';
+  }
+
+  function chatPage(frame) {
+    var dir = frame.dataset.dir || "in";
+    var kind = frame.dataset.quote || "ready";
+    var caption = frame.dataset.caption !== "0";
+    var focus = frame.dataset.focus === "1";
+    var outbox = frame.dataset.outbox || "";
+    var live = frame.dataset.live === "1";
+    var html = '<div class="page chat-page">' + chatHead() + '<div class="content messages">';
+    if (dir === "in") {
+      html += '<div class="msg-row me"><div class="msg me msg-media-row"><img class="bubble-photo" src="' + PHOTO[1] + '" alt="' + esc(L("图片", "Photo")) + '"></div></div>';
+      html += '<div class="msg-row them"><div class="msg them tail">' +
+        quoteBlock({ kind: kind, sender: "you", caption: caption, focus: focus, live: live, photo: 1 }) +
+        '<div class="body">' + S.replyBody() + '</div></div>' +
+        '<div class="msg-meta"><span class="msg-time">14:32</span></div></div>';
+    } else if (outbox) {
+      html += '<div class="msg-row them"><div class="msg them msg-media-row"><img class="bubble-photo" src="' + PHOTO[1] + '" alt="' + esc(L("图片", "Photo")) + '"></div></div>';
+      html += outboxBubble({ kind: kind, caption: caption, state: outbox });
+    } else {
+      html += '<div class="msg-row them"><div class="msg them msg-media-row"><img class="bubble-photo" src="' + PHOTO[1] + '" alt="' + esc(L("图片", "Photo")) + '"></div></div>';
+      html += '<div class="msg-row me"><div class="msg me tail">' +
+        quoteBlock({ kind: kind, sender: "peer", caption: caption, focus: focus, live: live, photo: 1 }) +
+        '<div class="body">' + S.replyBody() + '</div></div>' +
+        '<div class="msg-meta"><span class="msg-time">14:33</span><span class="msg-status">' + S.sent() + '</span></div></div>';
+    }
+    html += '</div><div class="composer">' + composerRow() + '</div></div>';
+    return html;
+  }
+
+  function keyboardHtml() {
+    var rows = [];
+    var i;
+    for (i = 0; i < 3; i++) {
+      var keys = "";
+      for (var k = 0; k < 9; k++) keys += '<span class="key"></span>';
+      rows.push('<div class="key-row">' + keys + '</div>');
+    }
+    rows.push('<div class="key-row"><span class="key"></span><span class="key space"></span><span class="key"></span></div>');
+    return '<div class="keyboard" aria-hidden="true">' + rows.join("") + '</div>';
+  }
+
+  function replyPage(frame) {
+    var kind = frame.dataset.quote || "ready";
+    var caption = frame.dataset.caption !== "0";
+    var focus = frame.dataset.focus === "1";
+    var live = frame.dataset.live === "1";
+    var keyboard = frame.dataset.keyboard === "1";
+    var html = '<div class="page chat-page">' + chatHead() + '<div class="content messages">' +
+      '<div class="msg-row them"><div class="msg them msg-media-row"><img class="bubble-photo" src="' + PHOTO[1] + '" alt="' + esc(L("图片", "Photo")) + '"></div></div>' +
+      '<div class="msg-row them"><div class="msg them tail"><div class="body">' + S.lookAtPhoto() + '</div></div><div class="msg-meta"><span class="msg-time">14:30</span></div></div>' +
+      '</div>' +
+      '<div class="composer">' + replyBar({ kind: kind, caption: caption, focus: focus, live: live, photo: 1 }) + composerRow() + '</div>' +
+      (keyboard ? keyboardHtml() : "") +
+      '</div>';
+    return html;
+  }
+
+  function detailCard(dir) {
+    var mine = dir === "out";
+    var rows = '';
+    rows += '<div class="detail-row"><dt class="detail-label">' + S.from() + '</dt><dd class="detail-value">' + (mine ? S.you() : S.peerName()) + '<span class="detail-address">' + (mine ? S.ownAddress() : S.peerAddress()) + '</span></dd></div>';
+    rows += '<div class="detail-row"><dt class="detail-label">' + S.sentAt() + '</dt><dd class="detail-value">' + S.sentAtValue() + '</dd></div>';
+    rows += '<div class="detail-row"><dt class="detail-label">' + S.status() + '</dt><dd class="detail-value">' + (mine ? S.delivered() : S.received()) + '</dd></div>';
+    if (mine) rows += '<div class="detail-row"><dt class="detail-label">' + S.receivedByServer() + '</dt><dd class="detail-value">' + S.receivedValue() + '</dd></div>';
+    return '<dl class="detail-card">' + rows + '</dl>';
+  }
+
+  function detailActions() {
+    return '<div class="detail-actions" role="group">' +
+      '<button class="detail-btn primary" type="button" data-act="noop">' + ICON.reply + '<span>' + S.reply() + '</span></button>' +
+      '<button class="detail-btn secondary" type="button" data-act="noop">' + ICON.copy + '<span>' + S.copyMessage() + '</span></button>' +
+      '</div>';
+  }
+
+  function detailsPage(frame) {
+    var dir = frame.dataset.dir || "in";
+    var kind = frame.dataset.quote || "";
+    var caption = frame.dataset.caption !== "0";
+    var focus = frame.dataset.focus === "1";
+    var sealed = frame.dataset.sealed === "1";
+    var live = frame.dataset.live === "1";
+    var mine = dir === "out";
+    var html = '<div class="detail-page" role="dialog" aria-modal="true" aria-label="' + esc(L("消息详情", "Message details")) + '">' +
+      '<div class="detail-head"><button class="icon-btn" type="button" aria-label="' + esc(S.back()) + '" data-act="noop">' + ICON.back + '</button><h1>' + S.msgDetails() + '</h1></div>' +
+      '<div class="detail-body">';
+    if (sealed) {
+      html += '<div class="detail-bubble-wrap ' + (mine ? "me" : "them") + '"><div class="msg ' + (mine ? "me" : "them") + ' tail msg-envelope"><strong>' + S.envelopeTitle() + '</strong><span>' + S.envelopeSub() + '</span></div><div class="msg-meta"><span class="msg-time">14:33</span></div></div>';
+    } else {
+      var quote = kind ? quoteBlock({ kind: kind, sender: mine ? "peer" : "you", caption: caption, focus: focus, live: live, photo: 1 }) : "";
+      html += '<div class="detail-bubble-wrap ' + (mine ? "me" : "them") + '"><div class="msg ' + (mine ? "me" : "them") + ' tail">' + quote + '<div class="body">' + S.replyBody() + '</div></div>' +
+        '<div class="msg-meta"><span class="msg-time">14:33</span>' + (mine ? '<span class="msg-status">' + S.delivered() + '</span>' : "") + '</div></div>';
+    }
+    html += detailCard(dir) + detailActions() + '</div></div>';
+    return html;
+  }
+
+  function viewerOverlay(o) {
+    return '<div class="viewer" role="dialog" aria-modal="true" aria-label="' + esc(L("图片", "Photo")) + '">' +
+      '<div class="viewer-bar">' +
+      '<button class="viewer-close icon-btn" type="button" aria-label="' + esc(S.close()) + '" data-act="' + (o.live ? "close-viewer" : "noop") + '">' + ICON.close + '</button>' +
+      '<h2 class="viewer-title">' + S.photo() + '</h2>' +
+      '<span class="viewer-count">' + o.pos + ' / ' + o.total + '</span>' +
+      '</div>' +
+      '<div class="viewer-stage"><img src="' + PHOTO[o.photo] + '" alt="' + esc(L("图片", "Photo")) + '"></div>' +
+      (o.failed ? '<div class="viewer-notice" role="alert"><span>' + S.mediaLoadFailed() + '</span><button type="button" data-act="noop">' + S.retry() + '</button></div>' : "") +
+      '<div class="viewer-meta"><span>' + S.photo() + '</span><span>' + L("第 " + o.pos + " 张，共 " + o.total + " 张", o.pos + " of " + o.total) + '</span></div>' +
+      '<div class="viewer-actions">' +
+      '<button class="icon-btn" type="button" aria-label="' + esc(L("上一张图片", "Previous photo")) + '" data-act="noop">' + ICON.prev + '</button>' +
+      '<span class="hint">' + S.zoomHintBrowse() + '</span>' +
+      '<button class="icon-btn" type="button" aria-label="' + esc(L("下一张图片", "Next photo")) + '" data-act="noop">' + ICON.next + '</button>' +
+      '</div>' +
+      '<p class="viewer-note">' + S.privacyNote() + '</p>' +
+      '</div>';
+  }
+
+  function viewerPage(frame) {
+    var origin = frame.dataset.origin || "chat-in";
+    var pos = parseInt(frame.dataset.pos || "2", 10);
+    var total = parseInt(frame.dataset.total || "4", 10);
+    var photo = parseInt(frame.dataset.photo || "1", 10);
+    var failed = frame.dataset.failed === "1";
+    var bg;
+    if (origin === "chat-out") bg = chatPage({ dataset: { dir: "out", quote: "ready", caption: "1" } });
+    else if (origin === "reply") bg = replyPage({ dataset: { quote: "ready", caption: "1" } });
+    else if (origin === "details") bg = detailsPage({ dataset: { dir: "in", quote: "ready", caption: "1" } });
+    else bg = chatPage({ dataset: { dir: "in", quote: "ready", caption: "1" } });
+    return bg + viewerOverlay({ pos: pos, total: total, photo: photo, failed: failed, live: false });
+  }
+
+  function render(frame) {
+    var scr = frame.querySelector(".screen");
+    if (!scr) return;
+    var kind = frame.dataset.screen || "chat";
+    var html;
+    if (kind === "reply") html = replyPage(frame);
+    else if (kind === "details") html = detailsPage(frame);
+    else if (kind === "viewer") html = viewerPage(frame);
+    else html = chatPage(frame);
+    scr.innerHTML = html;
+    var idx = frame.dataset.idx || "x";
+    var owned = scr.querySelectorAll("[id]");
+    for (var k = 0; k < owned.length; k++) owned[k].id = owned[k].id + "-" + idx;
+    var refAttrs = ["aria-controls", "aria-labelledby", "aria-describedby", "for"];
+    for (var a = 0; a < refAttrs.length; a++) {
+      var nodes = scr.querySelectorAll("[" + refAttrs[a] + "]");
+      for (var n = 0; n < nodes.length; n++) {
+        var tokens = nodes[n].getAttribute(refAttrs[a]).split(/\s+/);
+        var suffixed = [];
+        for (var q = 0; q < tokens.length; q++) if (tokens[q]) suffixed.push(tokens[q] + "-" + idx);
+        nodes[n].setAttribute(refAttrs[a], suffixed.join(" "));
+      }
+    }
+  }
+
+  function renderAll() {
+    var frames = document.querySelectorAll(".frame");
+    for (var i = 0; i < frames.length; i++) render(frames[i]);
+  }
+
+  function openProtoViewer(trigger) {
+    var frame = trigger.closest(".frame");
+    if (!frame) return;
+    var scr = frame.querySelector(".screen");
+    if (!scr || scr.querySelector(".viewer")) return;
+    var wrap = document.createElement("div");
+    wrap.innerHTML = viewerOverlay({ pos: 2, total: 4, photo: 1, failed: false, live: true });
+    var viewer = wrap.firstChild;
+    scr.appendChild(viewer);
+    scr.__returnFocus = trigger;
+    var closeBtn = viewer.querySelector(".viewer-close");
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeProtoViewer(trigger) {
+    var scr = trigger.closest(".screen");
+    if (!scr) return;
+    var viewer = scr.querySelector(".viewer");
+    if (!viewer) return;
+    var back = scr.__returnFocus;
+    scr.__returnFocus = null;
+    viewer.parentNode.removeChild(viewer);
+    if (back && back.isConnected) back.focus();
+  }
+
+  document.addEventListener("click", function (event) {
+    var el = event.target.closest ? event.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "open-viewer") openProtoViewer(el);
+    else if (act === "close-viewer") closeProtoViewer(el);
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") return;
+    var closeBtns = document.querySelectorAll(".screen .viewer-close[data-act='close-viewer']");
+    if (!closeBtns.length) return;
+    var pick = closeBtns[closeBtns.length - 1];
+    var active = document.activeElement;
+    if (active && active.closest) {
+      var activeScreen = active.closest(".screen");
+      for (var i = 0; i < closeBtns.length; i++) {
+        if (activeScreen && closeBtns[i].closest(".screen") === activeScreen) { pick = closeBtns[i]; break; }
+      }
+    }
+    closeProtoViewer(pick);
+  });
+
+  function setPressed(id, on) {
+    var el = document.getElementById(id);
+    if (el) el.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  function applyTheme() {
+    root.setAttribute("data-theme", THEME);
+    setPressed("themeDark", THEME === "dark");
+    setPressed("themeLight", THEME === "light");
+  }
+  function applyLang() {
+    root.setAttribute("data-lang", LANG);
+    root.setAttribute("lang", LANG === "zh" ? "zh-Hans" : "en");
+    setPressed("langZh", LANG === "zh");
+    setPressed("langEn", LANG === "en");
+    renderAll();
+  }
+  function applyFs() {
+    root.setAttribute("data-fs", FS);
+    setPressed("fs100", FS === "1");
+    setPressed("fs200", FS === "2");
+  }
+
+  document.getElementById("themeDark").addEventListener("click", function () { THEME = "dark"; applyTheme(); });
+  document.getElementById("themeLight").addEventListener("click", function () { THEME = "light"; applyTheme(); });
+  document.getElementById("langZh").addEventListener("click", function () { LANG = "zh"; applyLang(); });
+  document.getElementById("langEn").addEventListener("click", function () { LANG = "en"; applyLang(); });
+  document.getElementById("fs100").addEventListener("click", function () { FS = "1"; applyFs(); });
+  document.getElementById("fs200").addEventListener("click", function () { FS = "2"; applyFs(); });
+
+  applyTheme();
+  applyFs();
+  applyLang();
+})();
+</script>
+</body>
+</html>
