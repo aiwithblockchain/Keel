@@ -10,6 +10,7 @@ import {
   placeMessageMenu,
   readMenuViewport,
 } from "../src/messageMenu.ts";
+import { STRINGS } from "../src/i18n.ts";
 
 const styles = readFileSync(
   new URL("../src/styles.css", import.meta.url),
@@ -423,7 +424,7 @@ test("the stylesheet matches the frozen multi-row menu spec", () => {
 });
 
 test("stage C menu offers Reply, Copy, Info and Copy address only on inbound persisted rows", () => {
-  assert.match(chatSource, /function messageMenuItemCount\(target: MessageMenuTarget\): number \{\s*if \(target\.kind !== "message"\) \{\s*return 1;\s*\}\s*return target\.message\.direction === "in" \? 4 : 3;\s*\}/);
+  assert.match(chatSource, /function messageMenuItemCount\(\s*target: MessageMenuTarget,\s*effectiveMessage: Message \| null,\s*\): number \{\s*if \(target\.kind !== "message"\) \{\s*return 1 \+ \(target\.item\.kind === "image" \? 1 : 0\);\s*\}\s*return \(\s*\(target\.message\.direction === "in" \? 4 : 3\) \+\s*\(isImageMenuTarget\(target, effectiveMessage\) \? 1 : 0\)\s*\);\s*\}/);
   assert.match(chatSource, /\{messageMenuTarget \? \(/);
   assert.doesNotMatch(chatSource, /\{messageMenu \? \(/);
   assert.match(
@@ -447,7 +448,7 @@ test("stage C menu offers Reply, Copy, Info and Copy address only on inbound per
   );
   assert.doesNotMatch(menu, /t\.chat\.messageDetails/);
   assert.doesNotMatch(menu, /t\.report\.report|setReportTarget/);
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 4);
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 5);
   assert.match(
     menu,
     /disabled=\{!messageMenuReplyable\}\s*\n\s*aria-disabled=\{!messageMenuReplyable \? "true" : undefined\}/,
@@ -576,7 +577,7 @@ test("menu positioning follows the raw visualViewport and writes one inline layo
   assert.match(chatSource, /const width = dialog\.offsetWidth;\s*const height = dialog\.offsetHeight;/);
   assert.match(
     chatSource,
-    /\.\.\.\(width > 0 \? \{ width \} : \{\}\),\s*\.\.\.\(height > 0 \? \{ height \} : \{\}\),\s*itemCount: messageMenuItemCount\(messageMenuTarget\),/,
+    /\.\.\.\(width > 0 \? \{ width \} : \{\}\),\s*\.\.\.\(height > 0 \? \{ height \} : \{\}\),\s*itemCount: messageMenuItemCount\(\s*messageMenuTarget,\s*effectiveMessageForMenuTarget\(messageMenuTarget\),\s*\),/,
   );
   assert.match(chatSource, /new ResizeObserver\(schedule\)/);
   assert.match(
@@ -658,4 +659,207 @@ test("every close path shares messageMenuTarget", () => {
     chatSource,
     /mounted\.current = false;\s*clearPendingSend\(\);\s*if \(pressTimer\.current !== null\) \{\s*clearTimeout\(pressTimer\.current\);\s*pressTimer\.current = null;\s*\}/,
   );
+});
+
+test("message menu item counts include Copy image on image rows and keep the 48n+8 estimate", () => {
+  // Counts: inbound image 5, outbound image 4, outbox image 2; text/voice
+  // rows keep 4 / 3 / 1. A five-row image menu estimates 248px.
+  assert.equal(estimateMessageMenuHeight(5), 248);
+  assert.equal(estimateMessageMenuHeight(2), 104);
+  assert.match(
+    chatSource,
+    /function isImageMessage\(message: Message \| null \| undefined\): boolean \{\s*return \(\s*message != null &&\s*messageBodyKind\(message\) === "attachment" &&\s*message\.attachments\?\.\[0\]\?\.kind === "image"\s*\);\s*\}/,
+  );
+  assert.match(
+    chatSource,
+    /function isImageMenuTarget\(\s*target: MessageMenuTarget,\s*effectiveMessage: Message \| null,\s*\): boolean \{\s*if \(target\.kind === "outbox"\) \{\s*return target\.item\.kind === "image";\s*\}\s*return isImageMessage\(effectiveMessage\);\s*\}/,
+  );
+  assert.match(
+    chatSource,
+    /function messageMenuItemCount\(\s*target: MessageMenuTarget,\s*effectiveMessage: Message \| null,\s*\): number \{\s*if \(target\.kind !== "message"\) \{\s*return 1 \+ \(target\.item\.kind === "image" \? 1 : 0\);\s*\}\s*return \(\s*\(target\.message\.direction === "in" \? 4 : 3\) \+\s*\(isImageMenuTarget\(target, effectiveMessage\) \? 1 : 0\)\s*\);\s*\}/,
+  );
+  // Both layout call sites count with the same effective (revealed) message.
+  assert.match(
+    chatSource,
+    /itemCount: messageMenuItemCount\(\s*target,\s*effectiveMessageForMenuTarget\(target\),\s*\),/,
+  );
+  assert.match(
+    chatSource,
+    /itemCount: messageMenuItemCount\(\s*messageMenuTarget,\s*effectiveMessageForMenuTarget\(messageMenuTarget\),\s*\),/,
+  );
+
+  // Five-row geometry: above/below/clamp/scroll use the 248px estimate and
+  // the 250px measured height.
+  const anchor = { top: 420, bottom: 480, left: 80, width: 150, height: 60 };
+  assert.equal(
+    placeMessageMenu(anchor, VIEWPORT, { itemCount: 5 }).top,
+    420 - MESSAGE_MENU_GAP - 248,
+  );
+  assert.equal(
+    placeMessageMenu(anchor, VIEWPORT, { height: 250, itemCount: 5 }).top,
+    420 - MESSAGE_MENU_GAP - 250,
+  );
+  const nearTop = placeMessageMenu(
+    { top: 40, bottom: 100, left: 80, width: 150, height: 60 },
+    VIEWPORT,
+    { itemCount: 5 },
+  );
+  assert.equal(nearTop.top, 100 + MESSAGE_MENU_GAP);
+  const short = { width: 393, height: 240 };
+  const clamped = placeMessageMenu(
+    { top: 100, bottom: 160, left: 80, width: 150, height: 60 },
+    short,
+    { itemCount: 5 },
+  );
+  // maxHeight = 240 - 24 = 216, so the 248px estimate is capped at 216.
+  assert.equal(clamped.top, MESSAGE_MENU_MARGIN);
+});
+
+test("Copy image is an image-only row between Copy and Info and is disabled until the bubble image is ready", () => {
+  const menu = chatSource.slice(
+    chatSource.indexOf("{messageMenuTarget ? ("),
+    chatSource.indexOf("{headerMenu ? ("),
+  );
+  assert.match(menu, /\{messageMenuIsImage \? \(/);
+  assert.match(menu, /<CopyImageIcon \/>/);
+  assert.match(menu, /\{t\.report\.copyImage\}/);
+  assert.match(menu, /disabled=\{!messageMenuImage\}/);
+  assert.match(
+    menu,
+    /aria-disabled=\{!messageMenuImage \? "true" : undefined\}/,
+  );
+  assert.match(menu, /void copyImageFromMenu\(\)/);
+  // Order: Reply, Copy, Copy image, Info, Copy address.
+  assert.ok(menu.indexOf("{t.chat.reply}") < menu.indexOf("{t.report.copy}"));
+  assert.ok(
+    menu.indexOf("{t.report.copy}") < menu.indexOf("{t.report.copyImage}"),
+  );
+  assert.ok(
+    menu.indexOf("{t.report.copyImage}") < menu.indexOf("{t.chat.info}"),
+  );
+  assert.ok(
+    menu.indexOf("{t.chat.info}") < menu.indexOf("{t.profile.copyAddress}"),
+  );
+  // Copy keeps its text-only rule: pure images stay disabled there.
+  assert.match(menu, /disabled=\{!messageMenuCopyText\.trim\(\)\}/);
+
+  // Derived state uses the revealed body and the bubble's own readiness.
+  assert.match(
+    chatSource,
+    /const messageMenuEffectiveMessage = messageMenuTarget\s*\? effectiveMessageForMenuTarget\(messageMenuTarget\)\s*: null;/,
+  );
+  assert.match(
+    chatSource,
+    /const messageMenuIsImage = messageMenuTarget\s*\? isImageMenuTarget\(messageMenuTarget, messageMenuEffectiveMessage\)\s*: false;/,
+  );
+  assert.match(
+    chatSource,
+    /const messageMenuImage = messageMenuTarget\s*\? messageMenuImageTarget\(messageMenuTarget, messageMenuEffectiveMessage\)\s*: null;/,
+  );
+});
+
+test("Copy image only reads the bubble's ready state and never starts a download", () => {
+  const target = chatSource.slice(
+    chatSource.indexOf("function messageMenuImageTarget("),
+    chatSource.indexOf("async function copyImageFromMenu()"),
+  );
+  // Outbox: (1) previewPath is the picker's JPEG preview, so it is copied as
+  // image/jpeg even when the original source is PNG/WebP; (2) only a source
+  // fallback carries the source's own MIME; (3) empty path/MIME yields null
+  // (disabled), never a shell call.
+  assert.match(
+    target,
+    /if \(target\.item\.kind !== "image"\) \{\s*return null;\s*\}\s*const previewPath = target\.item\.previewPath;\s*const path = previewPath \?\? target\.item\.source\?\.path;\s*const mime = previewPath \? "image\/jpeg" : target\.item\.source\?\.mime;\s*return path && mime \? \{ path, mime \} : null;/,
+  );
+  // The source MIME is paired with previewPath nowhere else in the screen.
+  assert.equal(chatSource.match(/source\?\.mime/g)?.length, 1);
+  assert.doesNotMatch(target, /previewPath \?\? target\.item\.source\?\.path;\s*const mime = target\.item\.source/);
+  assert.match(
+    target,
+    /const previewId = attachment\.previewMediaId \?\? attachment\.mediaId;\s*const seed = staleSeeds\.has\(target\.message\.id\)\s*\? undefined\s*: localMedia\.current\.get\(target\.message\.id\);\s*const state = viewWithLocalCopy\(downloads\[previewId\], seed\);\s*if \(state\?\.phase !== "ready" \|\| !state\.path \|\| !state\.mime\) \{\s*return null;\s*\}\s*return \{ path: state\.path, mime: state\.mime \};/,
+  );
+  assert.doesNotMatch(
+    target,
+    /startDownload|downloadAndAck|downloadForView|openViewer|plaintextCache/,
+  );
+});
+
+test("copy image uses the shell clipboard adapter, toasts on success and alerts inline on failure", () => {
+  const fn = chatSource.slice(
+    chatSource.indexOf("async function copyImageFromMenu()"),
+    chatSource.indexOf("function focusRevealedRow("),
+  );
+  assert.match(fn, /if \(copyImageInFlight\.current\) \{\s*return;\s*\}/);
+  assert.match(
+    fn,
+    /const source = messageMenuImageTarget\(\s*target,\s*effectiveMessageForMenuTarget\(target\),\s*\);/,
+  );
+  assert.match(fn, /const writeImage = adapter\?\.writeImageToClipboard;/);
+  assert.match(
+    fn,
+    /if \(!source \|\| typeof writeImage !== "function"\) \{\s*setCopyError\(t\.report\.imageCopyFailed\);\s*return;\s*\}/,
+  );
+  assert.match(fn, /copyImageInFlight\.current = true;/);
+  assert.match(
+    fn,
+    /const copied = await writeImage\.call\(adapter, source\.path, source\.mime\);\s*if \(copied === true\) \{\s*closeMessageMenu\(\);\s*setMessageToast\(t\.report\.imageCopied\);\s*\} else \{\s*setCopyError\(t\.report\.imageCopyFailed\);\s*\}/,
+  );
+  assert.match(
+    fn,
+    /catch \{\s*setCopyError\(t\.report\.imageCopyFailed\);\s*\} finally \{\s*copyImageInFlight\.current = false;\s*\}/,
+  );
+  const success = fn.slice(fn.indexOf("if (copied === true)"), fn.indexOf("} else {"));
+  assert.doesNotMatch(success, /setCopyError/);
+  const failure = fn.slice(fn.indexOf("} else {"));
+  assert.doesNotMatch(
+    failure,
+    /closeMessageMenu|setMessageToast|navigator\.clipboard/,
+  );
+  assert.doesNotMatch(
+    fn,
+    /console\.|startDownload|openViewer|setCopyError\(t\.report\.copyFailed\)/,
+  );
+});
+
+test("the ready download state keeps the original local path beside its display URL", () => {
+  assert.match(
+    chatSource,
+    /\[mediaId\]: \{\s*phase: "ready",\s*path: result\.path,\s*url: media\.displayUrl\(result\.path\),/,
+  );
+});
+
+test("CopyImageIcon is the 20px copy outline with a sun and ridge inside", () => {
+  const icon = chatSource.slice(
+    chatSource.indexOf("function CopyImageIcon()"),
+    chatSource.indexOf("function InfoIcon()"),
+  );
+  assert.match(icon, /viewBox="0 0 24 24"/);
+  assert.match(icon, /width="20"/);
+  assert.match(icon, /height="20"/);
+  assert.match(icon, /strokeWidth="1\.7"/);
+  assert.match(icon, /strokeLinecap="round"/);
+  assert.match(icon, /strokeLinejoin="round"/);
+  assert.match(icon, /aria-hidden="true"/);
+  assert.match(icon, /focusable="false"/);
+  assert.match(icon, /<rect x="9" y="9" width="11" height="11" rx="2" \/>/);
+  assert.match(icon, /<circle cx="12\.4" cy="12\.4" r="1\.15" \/>/);
+  assert.match(icon, /<path d="m10\.5 17\.4 2\.3-2\.3 1\.7 1\.7 1-1 2 2" \/>/);
+  assert.match(icon, /<path d="M5 15V6a2 2 0 0 1 2-2h9" \/>/);
+});
+
+test("copy image copy keys exist in both languages with matching punctuation", () => {
+  assert.equal(STRINGS.en.report.copyImage, "Copy image");
+  assert.equal(STRINGS["zh-Hans"].report.copyImage, "复制图片");
+  assert.equal(STRINGS.en.report.imageCopied, "Image copied.");
+  assert.equal(STRINGS["zh-Hans"].report.imageCopied, "图片已复制。");
+  assert.equal(
+    STRINGS.en.report.imageCopyFailed,
+    "Couldn\u2019t copy this image.",
+  );
+  assert.equal(STRINGS["zh-Hans"].report.imageCopyFailed, "复制图片失败。");
+  // Same curly apostrophe and sentence punctuation as the existing copy keys.
+  assert.ok(STRINGS.en.report.imageCopyFailed.includes("\u2019"));
+  assert.ok(STRINGS.en.report.imageCopied.endsWith("."));
+  assert.ok(STRINGS["zh-Hans"].report.imageCopied.endsWith("。"));
+  assert.ok(STRINGS["zh-Hans"].report.imageCopyFailed.endsWith("。"));
 });

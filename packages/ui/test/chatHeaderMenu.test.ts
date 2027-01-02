@@ -186,7 +186,7 @@ test("chat dialogs take their accessible name from the heading once", () => {
   assert.match(message, /\{t\.chat\.info\}/);
   assert.match(message, /\{t\.profile\.copyAddress\}/);
   assert.doesNotMatch(message, /\{t\.report\.report\}/);
-  assert.equal(message.match(/role="menuitem"/g)?.length, 4);
+  assert.equal(message.match(/role="menuitem"/g)?.length, 5);
   assert.doesNotMatch(message, /messageMenu\.direction/);
 
   const header = headerMenuSlice();

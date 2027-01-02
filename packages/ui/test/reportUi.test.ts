@@ -61,8 +61,9 @@ test("the message long-press menu offers Copy, Info and inbound Copy address, ne
   const messageEnd = chat.indexOf("{headerMenu ? (", messageStart);
   assert.ok(messageStart >= 0 && messageEnd > messageStart);
   const menu = chat.slice(messageStart, messageEnd);
-  // Stage C rows are Reply, Copy, Info (persisted only) and Copy address (inbound only).
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 4);
+  // Stage C rows are Reply, Copy, Copy image (images only), Info (persisted only)
+  // and Copy address (inbound only).
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 5);
   assert.match(menu, /\{t\.chat\.reply\}/);
   assert.match(menu, /\{t\.report\.copy\}/);
   assert.match(menu, /\{t\.chat\.info\}/);
@@ -113,8 +114,8 @@ test("message menus offer Copy, Info (persisted) and inbound Copy address, never
   // Labels come from i18n, same as the inbound menu.
   assert.match(chat, /\{t\.report\.copy\}/);
   assert.match(chat, /\{t\.report\.cancel\}/);
-  // Reply/Copy everywhere on persisted rows, Info for persisted rows, Copy address for inbound rows; no Report.
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 4);
+  // Reply/Copy everywhere on persisted rows, Copy image on images, Info for persisted rows, Copy address for inbound rows; no Report.
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 5);
   assert.ok(!chat.includes("messageMenu.direction"));
   assert.ok(!chat.includes("t.report.report"));
   // Both directions attach the same press and keyboard handlers.

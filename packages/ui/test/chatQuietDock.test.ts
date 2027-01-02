@@ -518,7 +518,7 @@ test("message menu is a floating context card with Copy disabled when empty and 
   assert.match(menu, /t\.report\.copy/);
   assert.match(menu, /t\.chat\.info/);
   assert.doesNotMatch(menu, /t\.report\.report/);
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 4);
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 5);
   assert.ok(menu.indexOf("t.chat.reply") < menu.indexOf("t.report.copy"));
   assert.ok(menu.indexOf("t.report.copy") < menu.indexOf("t.chat.info"));
   assert.match(chat, /useDialogFocus\(\s*messageMenuTarget !== null,/);

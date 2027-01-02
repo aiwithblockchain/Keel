@@ -312,6 +312,7 @@ test("quoteImageTarget accepts only revealed usable image targets", () => {
 test("resolveQuoteThumb prefers preview, then original, then seed, else placeholder", () => {
   const ready = (url: string): MediaDownloadState => ({
     phase: "ready",
+    path: url,
     url,
     mime: "image/jpeg",
   });
@@ -320,7 +321,7 @@ test("resolveQuoteThumb prefers preview, then original, then seed, else placehol
     progress: null,
   };
   const failed: MediaDownloadState = { phase: "failed", code: "NETWORK" };
-  const seed = { url: "blob:seed", mime: "image/jpeg" };
+  const seed = { path: "blob:seed", url: "blob:seed", mime: "image/jpeg" };
   assert.deepEqual(
     resolveQuoteThumb(IMAGE_TARGET, {}, undefined, true),
     { state: "placeholder" },

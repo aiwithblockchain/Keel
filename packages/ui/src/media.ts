@@ -117,6 +117,13 @@ export interface MediaAdapter {
   cleanupTemp(): Promise<number>;
   /** URL usable by `<img>`/`<audio>` in this runtime (asset URL or data URL). */
   displayUrl(path: string): string;
+  /**
+   * Copies one ready local image file to the system clipboard (shell command
+   * `clipboard_write_image`). Resolves true only when the image was written;
+   * any refusal or failure resolves false. Optional: shells without the
+   * command fail closed and the menu keeps Copy image disabled on tap.
+   */
+  writeImageToClipboard?(path: string, mime: string): Promise<boolean>;
   /** Encrypt, upload and send one media message (shell pipeline). */
   sendMedia(options: MediaSendOptions): Promise<SentMedia>;
   /** Downloads and decrypts one media object into the local temp dir. */
@@ -205,6 +212,8 @@ export type MediaDownloadState =
   | { phase: "downloading"; progress: number | null; stage?: MediaTaskStage }
   | {
       phase: "ready";
+      /** Original local path `url` was built from (never re-derived from `url`). */
+      path: string;
       url: string;
       mime: string;
       durationMs?: number;
@@ -215,6 +224,8 @@ export type MediaDownloadState =
 
 /** A local copy the sender already holds, keyed by the persisted message id. */
 export interface LocalMediaSeed {
+  /** Original local path `url` was built from. */
+  path: string;
   url: string;
   mime: string;
   durationMs?: number;
@@ -240,6 +251,7 @@ export function viewWithLocalCopy(
   }
   return {
     phase: "ready",
+    path: local.path,
     url: local.url,
     mime: local.mime,
     durationMs: local.durationMs,

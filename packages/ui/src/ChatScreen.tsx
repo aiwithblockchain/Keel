@@ -215,12 +215,41 @@ interface MessageMenuLayout {
   vh: number;
 }
 
-/** Stage C menu rows: Reply + Copy + Info on persisted rows; Copy address on inbound. */
-function messageMenuItemCount(target: MessageMenuTarget): number {
-  if (target.kind !== "message") {
-    return 1;
+/** True when the row's first attachment is an image (bubble/quote/viewer rule). */
+function isImageMessage(message: Message | null | undefined): boolean {
+  return (
+    message != null &&
+    messageBodyKind(message) === "attachment" &&
+    message.attachments?.[0]?.kind === "image"
+  );
+}
+
+/** True when the menu target is an image message (persisted or optimistic). */
+function isImageMenuTarget(
+  target: MessageMenuTarget,
+  effectiveMessage: Message | null,
+): boolean {
+  if (target.kind === "outbox") {
+    return target.item.kind === "image";
   }
-  return target.message.direction === "in" ? 4 : 3;
+  return isImageMessage(effectiveMessage);
+}
+
+/**
+ * Stage C menu rows: Reply + Copy + Info on persisted rows; Copy address on
+ * inbound; Copy image on image messages (persisted or optimistic outbox).
+ */
+function messageMenuItemCount(
+  target: MessageMenuTarget,
+  effectiveMessage: Message | null,
+): number {
+  if (target.kind !== "message") {
+    return 1 + (target.item.kind === "image" ? 1 : 0);
+  }
+  return (
+    (target.message.direction === "in" ? 4 : 3) +
+    (isImageMenuTarget(target, effectiveMessage) ? 1 : 0)
+  );
 }
 /** The composer grows to about six lines, then scrolls inside. */
 const COMPOSER_MAX_HEIGHT_PX = 132;
@@ -724,6 +753,8 @@ export function ChatScreen({
   const pressOrigin = useRef<{ x: number; y: number } | null>(null);
   const openedMenuAt = useRef(0);
   const messageAnchorRef = useRef<HTMLElement | null>(null);
+  /** One image copy in flight; repeat taps are ignored (no spinner). */
+  const copyImageInFlight = useRef(false);
   const lastMenuViewportRef = useRef<{
     width: number;
     height: number;
@@ -1929,6 +1960,7 @@ export function ChatScreen({
           ...current,
           [mediaId]: {
             phase: "ready",
+            path: result.path,
             url: media.displayUrl(result.path),
             mime: result.mime,
             durationMs: result.durationMs,
@@ -2025,7 +2057,12 @@ export function ChatScreen({
         top: reading.top,
         left: reading.left,
       },
-      { itemCount: messageMenuItemCount(target) },
+      {
+        itemCount: messageMenuItemCount(
+          target,
+          effectiveMessageForMenuTarget(target),
+        ),
+      },
     );
     return {
       top: position.top,
@@ -2693,6 +2730,92 @@ export function ChatScreen({
       : localMedia.current.get(message.id);
   }
 
+  /** Revealed body of the row a menu targets; null for optimistic outbox items. */
+  function effectiveMessageForMenuTarget(
+    target: MessageMenuTarget,
+  ): Message | null {
+    return target.kind === "message"
+      ? effectiveMessageForViewer(target.message)
+      : null;
+  }
+
+  /**
+   * The ready local image the Copy image row hands to the shell, or null when
+   * the target is not an image or its bubble image is not ready. Mirrors the
+   * bubble's own readiness (`viewWithLocalCopy` over the preview id and the
+   * sender seed, or the outbox preview file) and never starts a download.
+   */
+  function messageMenuImageTarget(
+    target: MessageMenuTarget,
+    effectiveMessage: Message | null,
+  ): { path: string; mime: string } | null {
+    if (target.kind === "outbox") {
+      if (target.item.kind !== "image") {
+        return null;
+      }
+      const previewPath = target.item.previewPath;
+      const path = previewPath ?? target.item.source?.path;
+      const mime = previewPath ? "image/jpeg" : target.item.source?.mime;
+      return path && mime ? { path, mime } : null;
+    }
+    if (!isImageMessage(effectiveMessage)) {
+      return null;
+    }
+    const attachment = effectiveMessage?.attachments?.[0];
+    if (!attachment) {
+      return null;
+    }
+    const previewId = attachment.previewMediaId ?? attachment.mediaId;
+    const seed = staleSeeds.has(target.message.id)
+      ? undefined
+      : localMedia.current.get(target.message.id);
+    const state = viewWithLocalCopy(downloads[previewId], seed);
+    if (state?.phase !== "ready" || !state.path || !state.mime) {
+      return null;
+    }
+    return { path: state.path, mime: state.mime };
+  }
+
+  /**
+   * Copy image from the long-press menu: hands the ready local file to the
+   * shell clipboard command. Success closes the menu with a status toast;
+   * failure keeps the menu open with the inline alert so retry stays possible.
+   * One copy in flight ignores repeat taps; nothing is logged or downloaded.
+   */
+  async function copyImageFromMenu() {
+    if (copyImageInFlight.current) {
+      return;
+    }
+    const target = messageMenuTarget;
+    if (!target) {
+      return;
+    }
+    const source = messageMenuImageTarget(
+      target,
+      effectiveMessageForMenuTarget(target),
+    );
+    const adapter = media;
+    const writeImage = adapter?.writeImageToClipboard;
+    if (!source || typeof writeImage !== "function") {
+      setCopyError(t.report.imageCopyFailed);
+      return;
+    }
+    copyImageInFlight.current = true;
+    try {
+      const copied = await writeImage.call(adapter, source.path, source.mime);
+      if (copied === true) {
+        closeMessageMenu();
+        setMessageToast(t.report.imageCopied);
+      } else {
+        setCopyError(t.report.imageCopyFailed);
+      }
+    } catch {
+      setCopyError(t.report.imageCopyFailed);
+    } finally {
+      copyImageInFlight.current = false;
+    }
+  }
+
   function focusRevealedRow(messageId: string) {
     requestAnimationFrame(() => {
       const row = document.getElementById(messageDomId(messageId));
@@ -3117,7 +3240,10 @@ export function ChatScreen({
         {
           ...(width > 0 ? { width } : {}),
           ...(height > 0 ? { height } : {}),
-          itemCount: messageMenuItemCount(messageMenuTarget),
+          itemCount: messageMenuItemCount(
+            messageMenuTarget,
+            effectiveMessageForMenuTarget(messageMenuTarget),
+          ),
         },
       );
       setMenuLayout({
@@ -4864,6 +4990,15 @@ export function ChatScreen({
         : "";
   const messageMenuMessage =
     messageMenuTarget?.kind === "message" ? messageMenuTarget.message : null;
+  const messageMenuEffectiveMessage = messageMenuTarget
+    ? effectiveMessageForMenuTarget(messageMenuTarget)
+    : null;
+  const messageMenuIsImage = messageMenuTarget
+    ? isImageMenuTarget(messageMenuTarget, messageMenuEffectiveMessage)
+    : false;
+  const messageMenuImage = messageMenuTarget
+    ? messageMenuImageTarget(messageMenuTarget, messageMenuEffectiveMessage)
+    : null;
   const messageMenuReplyable = messageMenuMessage
     ? canReply(messageMenuMessage)
     : false;
@@ -6355,6 +6490,19 @@ export function ChatScreen({
                 <CopyIcon />
                 <span className="label">{t.report.copy}</span>
               </button>
+              {messageMenuIsImage ? (
+                <button
+                  className="msg-menu-item"
+                  type="button"
+                  role="menuitem"
+                  disabled={!messageMenuImage}
+                  aria-disabled={!messageMenuImage ? "true" : undefined}
+                  onClick={() => void copyImageFromMenu()}
+                >
+                  <CopyImageIcon />
+                  <span className="label">{t.report.copyImage}</span>
+                </button>
+              ) : null}
               {messageMenuMessage ? (
                 <button
                   className="msg-menu-item"
@@ -6681,6 +6829,28 @@ function CopyIcon() {
       aria-hidden="true"
     >
       <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </svg>
+  );
+}
+
+function CopyImageIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="20"
+      height="20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <circle cx="12.4" cy="12.4" r="1.15" />
+      <path d="m10.5 17.4 2.3-2.3 1.7 1.7 1-1 2 2" />
       <path d="M5 15V6a2 2 0 0 1 2-2h9" />
     </svg>
   );

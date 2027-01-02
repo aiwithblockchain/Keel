@@ -1199,6 +1199,7 @@ test("the sender's view-only download never acks", async () => {
 
 test("a sender's local copy fills the first frame instead of a skeleton", () => {
   const local = {
+    path: "secure/media-tmp/shell/drafts/sent.jpg",
     url: "asset://local/sent.jpg",
     mime: "image/jpeg",
     width: 1280,
@@ -1207,6 +1208,7 @@ test("a sender's local copy fills the first frame instead of a skeleton", () => 
   // No download state yet: the local file is shown at once.
   assert.deepEqual(viewWithLocalCopy(undefined, local), {
     phase: "ready",
+    path: local.path,
     url: local.url,
     mime: local.mime,
     durationMs: undefined,
@@ -1216,6 +1218,7 @@ test("a sender's local copy fills the first frame instead of a skeleton", () => 
   // A download in flight must not replace the local frame with a skeleton.
   assert.deepEqual(viewWithLocalCopy({ phase: "downloading", progress: 0.4 }, local), {
     phase: "ready",
+    path: local.path,
     url: local.url,
     mime: local.mime,
     durationMs: undefined,
@@ -1227,11 +1230,13 @@ test("a sender's local copy fills the first frame instead of a skeleton", () => 
 test("a ready server copy wins over the local seed", () => {
   const server = {
     phase: "ready" as const,
+    path: "secure/media-tmp/shell/received/sent.jpg",
     url: "asset://received/sent.jpg",
     mime: "image/jpeg",
   };
   assert.deepEqual(
     viewWithLocalCopy(server, {
+      path: "secure/media-tmp/shell/drafts/sent.jpg",
       url: "asset://local/sent.jpg",
       mime: "image/jpeg",
     }),

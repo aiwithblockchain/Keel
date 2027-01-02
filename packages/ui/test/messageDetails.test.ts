@@ -76,13 +76,13 @@ test("stage C details strings match the frozen copy table", () => {
 test("stage C menu adds Reply, Info for persisted rows only and updates item counts", () => {
   assert.match(
     chat,
-    /function messageMenuItemCount\(target: MessageMenuTarget\): number \{\s*if \(target\.kind !== "message"\) \{\s*return 1;\s*\}\s*return target\.message\.direction === "in" \? 4 : 3;\s*\}/,
+    /function messageMenuItemCount\(\s*target: MessageMenuTarget,\s*effectiveMessage: Message \| null,\s*\): number \{\s*if \(target\.kind !== "message"\) \{\s*return 1 \+ \(target\.item\.kind === "image" \? 1 : 0\);\s*\}\s*return \(\s*\(target\.message\.direction === "in" \? 4 : 3\) \+\s*\(isImageMenuTarget\(target, effectiveMessage\) \? 1 : 0\)\s*\);\s*\}/,
   );
   const menu = chat.slice(
     chat.indexOf("{messageMenuTarget ? ("),
     chat.indexOf("{headerMenu ? ("),
   );
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 4);
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 5);
   assert.match(menu, /\{messageMenuMessage \? \(/);
   assert.match(menu, /onClick=\{\(\) => openMessageDetails\(messageMenuMessage\)\}/);
   assert.match(menu, /<InfoIcon \/>/);

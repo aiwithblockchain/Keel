@@ -678,6 +678,9 @@ export interface Strings {
     report: string;
     copyFailed: string;
     messageCopied: string;
+    copyImage: string;
+    imageCopied: string;
+    imageCopyFailed: string;
   };
 
   profile: {
@@ -1762,6 +1765,9 @@ const en: Strings = {
     report: "Report",
     copyFailed: "Couldn’t copy this message.",
     messageCopied: "Message copied.",
+    copyImage: "Copy image",
+    imageCopied: "Image copied.",
+    imageCopyFailed: "Couldn’t copy this image.",
   },
   profile: {
     contactTitle: "Contact",
@@ -2889,6 +2895,9 @@ const zhHans: Strings = {
     report: "举报",
     copyFailed: "复制这条消息失败。",
     messageCopied: "消息已复制。",
+    copyImage: "复制图片",
+    imageCopied: "图片已复制。",
+    imageCopyFailed: "复制图片失败。",
   },
   profile: {
     contactTitle: "联系人",
