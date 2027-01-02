@@ -1,27 +1,33 @@
 /* Membership page and paywall. Scoped classes only; shared tokens come from
    styles.css (:root variables). This file is imported by the two components so
-   the main stylesheet stays untouched. Membership key values (grade, date,
-   price) use the warn tokens; footer doc links use accent ink. */
+   the main stylesheet stays untouched.
+
+   Color semantics (2027-01-02 redesign): accent expresses primary action,
+   selected plan, recommended tag and active membership (badge / active status
+   / auto-renewing pill / disclosure toggle / links). Warn tokens are reserved
+   for real warnings: auto-renew off, remaining-time warning and the ownership
+   conflict alert border. Neutral surfaces carry free status, current-plan
+   details, unselected plans and notes. */
 
 .membership-page {
+  --mp-radius: 14px;
+  --mp-radius-strip: 12px;
+  --mp-gap-in: 8px;
+  --mp-gap-group: 20px;
+  --mp-gap-section: 28px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
   padding: 16px 16px 44px;
 }
 
 .membership-card {
   display: flex;
   flex-direction: column;
+  gap: var(--mp-gap-in);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--mp-radius);
   background: var(--surface);
-  padding: 15px;
-}
-
-.membership-card.plus {
-  border-color: var(--warn-ink);
-  background: var(--warn-dim);
+  padding: 16px;
 }
 
 .membership-badge-row {
@@ -32,66 +38,41 @@
 }
 
 .membership-badge {
-  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  line-height: 1.6;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .membership-badge.plus {
-  border-color: var(--warn-ink);
-  background: var(--warn-dim);
-  color: var(--warn-ink);
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  border-color: var(--accent-border-strong);
+  background: var(--surface);
+  color: var(--accent-ink);
 }
 
-.membership-renew {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--warn-ink);
-}
-
-.membership-renew.neutral {
-  font-size: 13px;
-  color: var(--text-muted);
+.membership-badge.processing {
+  border-color: var(--accent-border-strong);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
 }
 
 .membership-title {
-  margin: 10px 0 0;
-  font-size: 28px;
+  margin: 0;
+  font-size: 20px;
   font-weight: 700;
+  line-height: 1.3;
   color: var(--text);
-}
-
-.membership-card.plus .membership-title {
-  color: var(--warn-ink);
-}
-
-.membership-lede {
-  margin: 8px 0 0;
-  font-size: 17px;
-  line-height: 1.5;
-  color: var(--text-body);
-}
-
-.membership-upgrade-heading {
-  margin: 0 2px;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.4;
-  color: var(--text);
-  text-align: left;
 }
 
 .membership-checking {
-  margin: 10px 0 0;
-  font-size: 13px;
+  margin: 0;
+  font-size: 14px;
   line-height: 1.5;
   color: var(--text-muted);
 }
@@ -101,86 +82,48 @@
   color: var(--text);
 }
 
+.membership-manage-plan strong {
+  font-size: 16px;
+  color: var(--text);
+}
+
+.membership-manage-until {
+  color: var(--text-body);
+}
+
+.dialog.membership-manage h2 {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.dialog.membership-manage p {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-body);
+}
+
+.dialog.membership-manage .membership-manage-plan {
+  color: var(--text);
+}
+
+.dialog.membership-manage .membership-manage-until {
+  color: var(--text-body);
+}
+
 .membership-notice {
+  margin: var(--mp-gap-in, 0px) 0 0;
   border: 1px solid var(--line-strong);
   border-radius: 12px;
   background: var(--surface);
   padding: 10px 12px;
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.55;
   color: var(--text);
 }
 
 .membership-notice p {
   margin: 0;
   line-height: 1.55;
-}
-
-.plan-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.plan-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  text-align: left;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-}
-
-.plan-card.selected {
-  border-color: var(--warn-ink);
-  background: var(--warn-dim);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .plan-card:hover:not(:disabled) {
-    border-color: var(--line-strong);
-    background: var(--surface-2);
-  }
-
-  .plan-card.selected:hover:not(:disabled) {
-    border-color: var(--warn-ink);
-    background: var(--warn-dim);
-  }
-}
-
-.plan-card strong {
-  display: block;
-  font-size: 17px;
-  font-weight: 600;
-  margin-bottom: 2px;
-  color: var(--text);
-}
-
-.plan-sub {
-  color: var(--text-muted);
-  font-size: 15px;
-}
-
-.plan-price {
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--warn-ink);
-  white-space: nowrap;
-}
-
-.plan-tag {
-  display: inline-block;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--warn-ink);
-  border: 1px solid var(--warn-ink);
-  border-radius: 999px;
-  padding: 0 8px;
-  margin-left: 8px;
-  vertical-align: 2px;
 }
 
 .membership-notice-actions {
@@ -204,26 +147,454 @@
   gap: 8px;
 }
 
+.membership-page .membership-actions {
+  margin-top: 12px;
+}
+
 .membership-actions > button {
-  min-height: 44px;
+  min-height: 48px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
 }
 
 .membership-note {
-  margin: 0;
-  font-size: 12px;
+  margin: var(--mp-gap-in, 0px) 0 0;
+  font-size: 14px;
   color: var(--text-muted);
   line-height: 1.55;
 }
 
+/* FREE compact status strip. */
+.membership-status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--mp-radius-strip);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.membership-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.membership-status-text {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-body);
+}
+
+.membership-status-sub {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+/* FREE upgrade section and plan radio cards. */
+.membership-upgrade {
+  margin-top: var(--mp-gap-group);
+}
+
+.membership-section-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.membership-benefit {
+  margin: var(--mp-gap-in) 0 0;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--text-body);
+}
+
+.plan-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mp-gap-in);
+  width: 100%;
+  text-align: left;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--mp-radius);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.plan-card.selected {
+  border-color: var(--accent-ink);
+  background: var(--accent-dim);
+  box-shadow: 0 0 0 1px var(--accent-ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .plan-card:hover:not(:disabled) {
+    border-color: var(--line-strong);
+  }
+
+  .plan-card.selected:hover:not(:disabled) {
+    border-color: var(--accent-ink);
+    background: var(--accent-dim);
+  }
+}
+
+.membership-plan-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.membership-plan-radio {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+}
+
+.membership-plan-radio::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent-ink);
+  opacity: 0;
+}
+
+.plan-card.selected .membership-plan-radio {
+  border-color: var(--accent-ink);
+}
+
+.plan-card.selected .membership-plan-radio::after {
+  opacity: 1;
+}
+
+.plan-name {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.plan-tag {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border-strong);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.plan-card.selected .plan-tag {
+  background: var(--surface);
+}
+
+.membership-price-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.membership-price {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.membership-period {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.plan-sub {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.membership-auto-renew {
+  margin: var(--mp-gap-in) 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+/* PLUS merged account + current subscription card. */
+.membership-account-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: var(--mp-radius);
+  border: 1px solid var(--accent-border-strong);
+  background: var(--accent-dim);
+}
+
+.membership-account-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.membership-account-status {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.membership-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.membership-pill .dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.membership-pill.on {
+  border-color: var(--accent-border-strong);
+  color: var(--accent-ink);
+}
+
+.membership-pill.off {
+  border-color: var(--warn-ink);
+  background: var(--warn-dim);
+  color: var(--warn-ink);
+}
+
+.membership-account-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--text);
+}
+
+.membership-account-card .membership-benefit {
+  margin-top: 0;
+}
+
+.membership-account-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--accent-border);
+}
+
+.membership-account-detail .membership-note {
+  margin-top: 4px;
+}
+
+.membership-plan-line {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.membership-until {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-body);
+}
+
+.membership-renew-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.membership-renew-note {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.membership-renew-note.warn {
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+
+.membership-account-card .membership-actions {
+  margin-top: 4px;
+}
+
+/* PLUS plan-change card (change entry or pending downgrade). */
+.membership-change-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mp-gap-in);
+  margin-top: var(--mp-gap-group);
+  padding: 16px;
+  border-radius: var(--mp-radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.membership-change-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.membership-change-head strong {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.change-tag.pending {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border-strong);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.membership-change-rule {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-body);
+}
+
+.change-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-body);
+}
+
+.change-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.membership-change-card .membership-actions {
+  margin-top: 4px;
+}
+
+/* Footer: short binding line, disclosure with the full original text, links. */
 .membership-footer {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin-top: var(--mp-gap-section);
+}
+
+.membership-footnote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.membership-disclosure {
+  display: flex;
+  flex-direction: column;
+}
+
+.membership-disclosure-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.membership-disclosure-toggle .chevron {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+
+.membership-disclosure-toggle[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+
+.membership-disclosure-panel {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--accent-border);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
 }
 
 .membership-links {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   margin: 0;
 }
@@ -255,8 +626,11 @@ html.keel-platform-android .membership-notice-actions > button {
 
 .membership-paywall .dialog-actions > button,
 .membership-manage .dialog-actions > button {
-  min-height: 44px;
+  min-height: 48px;
   width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
 }
 
 html.keel-platform-android .membership-paywall .dialog-actions > button,
@@ -293,19 +667,14 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   margin-left: auto;
 }
 
-/* High-fidelity membership states: waiting/processing, current plan, pending
-   change, and restore entry. All colors come from semantic tokens. */
-
-.membership-badge.processing {
-  border-color: var(--accent-border-strong);
-  background: var(--accent-dim);
-  color: var(--accent-ink);
-}
+/* High-fidelity membership states: waiting/processing, banners and restore
+   entry. All colors come from semantic tokens. */
 
 .membership-banner {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-bottom: 12px;
   border: 1px solid var(--accent-border);
   border-radius: 12px;
   background: var(--accent-dim);
@@ -319,9 +688,10 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--mp-gap-in);
+  margin-top: var(--mp-gap-group);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--mp-radius);
   background: var(--surface);
   padding: 16px;
 }
@@ -354,14 +724,14 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 
 .membership-sync-title {
   margin: 0;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--text);
 }
 
 .membership-sync-sub {
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.55;
   color: var(--text-body);
 }
@@ -376,7 +746,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 .membership-steps {
   margin: 0;
   padding-left: 18px;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.7;
   color: var(--text-muted);
 }
@@ -415,152 +785,15 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   color: var(--text-muted);
 }
 
-.membership-current-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border: 1px solid var(--warn-ink);
-  border-radius: 14px;
-  background: var(--warn-dim);
-  padding: 15px;
-}
-
-.membership-current-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.membership-current-label {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-
-.membership-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.6;
-  color: var(--text-muted);
-}
-
-.membership-pill.on {
-  border-color: var(--accent-border-strong);
-  background: var(--accent-dim);
-  color: var(--accent-ink);
-}
-
-.membership-pill.off {
-  border-color: var(--warn-ink);
-  background: var(--warn-dim);
-  color: var(--warn-ink);
-}
-
-.membership-current-plan {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--warn-ink);
-}
-
-.membership-current-until {
-  margin: 0;
-  font-size: 15px;
-  line-height: 1.5;
-  color: var(--text);
-}
-
-.membership-remaining {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-muted);
-}
-
-.membership-manage-button {
-  align-self: flex-start;
-  min-height: 44px;
-  padding: 0 14px;
-}
-
-.change-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-  padding: 15px;
-}
-
-.change-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.change-card-head strong {
-  font-size: 17px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.change-tag {
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--warn-ink);
-  color: var(--warn-ink);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.change-tag.pending {
-  border-color: var(--accent-border-strong);
-  background: var(--accent-dim);
-  color: var(--accent-ink);
-}
-
-html.keel-platform-android .membership-dismiss,
-html.keel-platform-android .membership-manage-button {
+html.keel-platform-android .membership-dismiss {
   min-height: 48px;
-}
-
-.change-text {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--text-body);
-}
-
-.change-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  font-weight: 500;
-  color: var(--text-muted);
-}
-
-.change-rules {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-muted);
 }
 
 .membership-conflict-alert {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin-bottom: 12px;
   border: 1px solid var(--warn-ink);
   border-radius: 12px;
   background: var(--surface);
@@ -588,10 +821,11 @@ html.keel-platform-android .membership-manage-button {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin-top: var(--mp-gap-group);
   border: 1px solid var(--line-strong);
-  border-radius: 14px;
+  border-radius: var(--mp-radius);
   background: var(--surface);
-  padding: 15px;
+  padding: 16px;
   outline: none;
 }
 
@@ -621,10 +855,15 @@ html.keel-platform-android .membership-manage-button {
   overflow-wrap: anywhere;
 }
 
+.membership-page .membership-conflict-actions {
+  margin-top: 4px;
+}
+
 .membership-conflict-actions > button {
-  min-height: 44px;
+  min-height: 48px;
   white-space: normal;
   overflow-wrap: anywhere;
+  line-height: 1.25;
 }
 
 .membership-conflict-support {

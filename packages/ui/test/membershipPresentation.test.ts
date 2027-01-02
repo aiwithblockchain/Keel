@@ -4,7 +4,7 @@ import test from "node:test";
 
 import {
   MEMBERSHIP_STRINGS,
-  formatMembershipDateWithZone,
+  formatMembershipDateLocal,
   membershipChannelNote,
   membershipErrorStrings,
   membershipNoticeText,
@@ -135,22 +135,38 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
   assert.match(page, /data-plan=\{id\}/);
   // PROCESSING lightweight page has no plans/actions.
   assert.match(page, /\{top === "PROCESSING" && processing \?/);
+  const processingStart = page.indexOf('top === "PROCESSING" && processing');
   const processingCard = page.slice(
-    page.indexOf('top === "PROCESSING" && processing'),
-    page.indexOf('{top === "FREE" && !neutralHero ?'),
+    processingStart,
+    page.indexOf('{top === "FREE" && !neutralHero ?', processingStart),
   );
   assert.match(processingCard, /membership-sync-card/);
   assert.doesNotMatch(processingCard, /plan-card|restore-link|subscribe/);
-  // PLUS: current card always; no subscribe button; at most one change entry.
+  // PLUS: merged account card always; no subscribe button; at most one change entry.
   assert.match(page, /\{top === "PLUS" && status \?/);
-  const plusBranch = page.slice(page.indexOf('{top === "PLUS" && status ?'));
-  assert.doesNotMatch(plusBranch, /\bt\.subscribe\b|subscribeWithPrice/);
+  const plusCardStart = page.indexOf('className="membership-account-card"');
+  const freeStartForPlus = page.indexOf('{top === "FREE" && !neutralHero ?', plusCardStart);
+  assert.ok(plusCardStart > 0 && plusCardStart < freeStartForPlus);
+  const plusCard = page.slice(
+    page.lastIndexOf("<section", plusCardStart),
+    page.indexOf("{!neutralHero && errorText ?", plusCardStart),
+  );
+  assert.doesNotMatch(plusCard, /\bt\.subscribe\b|subscribeWithPrice/);
   assert.match(page, /\{showAutoRenewStatus && status\.autoRenew === true \?/);
   assert.match(page, /showAutoRenewStatus && status\.autoRenew === false \?/);
   assert.match(page, /t\.renewUnknownNote/);
-  assert.match(page, /remaining && showAutoRenewStatus/);
-  assert.match(page, /\{managed && !crossChannelReadOnly \? \([\s\S]*?membership-manage-button/);
-  assert.match(page, /disabled=\{!canPurchase\}[\s\S]*?openManage/);
+  // Remaining time renders only when auto-renew is off; auto-renew on shows
+  // the "renews on expiry" line with no countdown.
+  assert.match(page, /t\.autoRenewOnLine/);
+  assert.match(
+    page,
+    /showAutoRenewStatus && status\.autoRenew === false \?[\s\S]*?remaining[\s\S]*?membership-renew-note warn/,
+  );
+  assert.doesNotMatch(page, /remaining && showAutoRenewStatus/);
+  assert.match(
+    page,
+    /\{managed && !crossChannelReadOnly \? \([\s\S]*?disabled=\{!canPurchase\}[\s\S]*?openManage/,
+  );
   // Pending server change: pending card with hint line, no disabled button/CTA.
   assert.match(page, /const pendingTarget =/);
   assert.match(page, /serverPendingPlan\s*&&\s*serverPendingPlan !== currentPlan/);
@@ -160,8 +176,8 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
     page.indexOf(") : pendingTarget ? ("),
     page.indexOf(") : currentPlan &&"),
   );
-  assert.match(pendingBranch, /className="change-card"/);
-  assert.match(pendingBranch, /className="change-card-head"/);
+  assert.match(pendingBranch, /className="membership-change-card"/);
+  assert.match(pendingBranch, /className="membership-change-head"/);
   assert.match(pendingBranch, /className="change-tag pending"/);
   assert.match(pendingBranch, /className="change-text"/);
   assert.match(
@@ -175,14 +191,16 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
   // Change card requires known current + other plan + price + no pending/op.
   assert.match(page, /currentPlan &&\s*\n\s*otherPlan &&\s*\n\s*planPrice\(otherPlan\) &&\s*\n\s*!serverHasPending &&\s*\n\s*!operation/);
   assert.match(page, /store\.purchaseBlocked/);
-  assert.match(page, /t\.switchToAnnualWithPrice/);
-  assert.match(page, /t\.switchToQuarterlyWithPrice/);
+  assert.match(page, /t\.switchToPlanWithPrice/);
+  assert.match(page, /t\.switchRuleDowngrade/);
+  assert.match(page, /t\.switchRuleUpgrade/);
+  assert.match(page, /t\.switchRulesToggle/);
   assert.match(page, /t\.switchRules/);
   assert.match(page, /currentPlan === null[\s\S]*?currentPlanUnknownNote/);
   // B6: non-managed entitlement is read-only (no operation/pending/change).
   assert.match(page, /\{!managed \|\| crossChannelReadOnly \? null : operation \?/);
   // Date formatting and expiry timers.
-  assert.match(page, /formatMembershipDateWithZone\(until, t\)/);
+  assert.match(page, /formatMembershipDateLocal\(until, t\)/);
   assert.match(page, /formatMembershipRemaining\(until - now, t\)/);
   assert.match(page, /store\.expireIfDue\(next\)/);
   assert.match(page, /t\.memberUntil\(fullUntil\)/);
@@ -214,7 +232,10 @@ test("settings root and account block stay in sync with top state and date helpe
     settings,
     /membershipPurchaseAllowed=\{\s*membershipPage === "FREE" \|\| membershipPage === "PLUS"\s*\}/,
   );
-  assert.match(settings, /formatMembershipDate\(membershipSnapshot\.status\.until\)/);
+  assert.match(
+    settings,
+    /formatMembershipDate\(\s*membershipSnapshot\.status\.until,\s*membershipT\.locale,?\s*\)/,
+  );
   assert.match(settings, /membershipT\.checkingValue/);
   assert.match(settings, /membershipT\.processingValue/);
   assert.match(settings, /membershipT\.memberUntil\(/);
@@ -245,12 +266,46 @@ test("provider shares one store/controller and pauses polling on locks", () => {
   assert.match(provider, /startMembershipRefreshLoop\(/);
 });
 
-test("membership css adds semantic-token styling for new states", () => {
+test("membership css adds semantic-token styling for the redesigned states", () => {
   for (const cls of [
+    ".membership-badge.plus",
     ".membership-badge.processing",
-    ".membership-renew.neutral",
-    ".membership-card.plus .membership-title",
-    ".membership-upgrade-heading",
+    ".membership-status",
+    ".membership-status-row",
+    ".membership-status-text",
+    ".membership-status-sub",
+    ".membership-upgrade",
+    ".membership-section-title",
+    ".membership-benefit",
+    ".membership-plan-head",
+    ".membership-plan-radio",
+    ".membership-price-row",
+    ".membership-price",
+    ".membership-period",
+    ".membership-auto-renew",
+    ".membership-account-card",
+    ".membership-account-head",
+    ".membership-account-status",
+    ".membership-account-title",
+    ".membership-account-detail",
+    ".membership-plan-line",
+    ".membership-until",
+    ".membership-renew-line",
+    ".membership-renew-note",
+    ".membership-renew-note.warn",
+    ".membership-pill",
+    ".membership-pill.on",
+    ".membership-pill.off",
+    ".membership-change-card",
+    ".membership-change-head",
+    ".membership-change-rule",
+    ".change-tag.pending",
+    ".change-text",
+    ".change-hint",
+    ".membership-footnote",
+    ".membership-disclosure",
+    ".membership-disclosure-toggle",
+    ".membership-disclosure-panel",
     ".membership-banner",
     ".membership-sync-card",
     ".membership-sync-ring",
@@ -261,143 +316,168 @@ test("membership css adds semantic-token styling for new states", () => {
     ".membership-dismiss",
     ".membership-restore-link",
     ".membership-restore-hint",
-    ".membership-current-card",
-    ".membership-current-head",
-    ".membership-current-label",
-    ".membership-current-plan",
-    ".membership-current-until",
-    ".membership-pill",
-    ".membership-pill.on",
-    ".membership-pill.off",
-    ".membership-remaining",
-    ".membership-manage-button",
-    ".change-card",
-    ".change-card-head",
-    ".change-tag",
-    ".change-tag.pending",
-    ".change-text",
-    ".change-rules",
+    ".membership-conflict-card",
   ]) {
     assert.ok(css.includes(cls), `missing CSS rule ${cls}`);
   }
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?membership-sync-ring/);
   assert.doesNotMatch(css, /(?:#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\()/);
   assert.doesNotMatch(css, /var\(--navy/);
+  // Old warn-tinted / duplicated classes are gone.
+  assert.doesNotMatch(css, /\.membership-card\.plus/);
+  assert.doesNotMatch(css, /\.membership-current-card|\.membership-current-plan|\.membership-remaining/);
+  assert.doesNotMatch(css, /\.change-card\b|\.change-card-head|\.change-rules/);
+  assert.doesNotMatch(css, /\.plan-price\b|\.plan-card strong/);
 });
 
-test("membership hero branches by top state and reserves brass for PLUS", () => {
-  const heroStart = page.indexOf("const heroStatus =");
-  const heroEnd = page.indexOf("const platformNote =", heroStart);
-  assert.ok(heroStart > 0 && heroEnd > heroStart, "hero copy derivation exists");
-  const hero = page.slice(heroStart, heroEnd);
-  assert.match(
-    hero,
-    /const heroStatus = neutralHero\s*\?\s*null\s*:\s*top === "FREE"\s*\?\s*t\.freeStatus\s*:\s*headerValue;/,
-  );
-  assert.match(
-    hero,
-    /const heroStatusClass =\s*top === "PLUS" \? "membership-renew" : "membership-renew neutral";/,
-  );
-  assert.match(
-    hero,
-    /const heroTitle = neutralHero\s*\?\s*t\.statusTitle\s*:\s*top === "PLUS"\s*\?\s*t\.plusTitle\s*:\s*top === "FREE"\s*\?\s*t\.freeTitle\s*:\s*t\.statusTitle;/,
-  );
-  assert.match(
-    hero,
-    /const heroLede = neutralHero\s*\?\s*null\s*:\s*top === "PLUS"\s*\?\s*t\.lede\s*:\s*top === "FREE"\s*\?\s*t\.freeLede\s*:\s*null;/,
-  );
-  // Cross-channel/source never changes the hero: active PLUS stays PLUS,
-  // inactive remains FREE; only active PLUS takes the brass card/title.
-  assert.doesNotMatch(hero, /crossChannelReadOnly|channel|source/);
+test("membership state area branches into FREE strip, PLUS account card and neutral card", () => {
+  // FREE compact status strip.
   assert.match(
     page,
-    /className=\{`membership-card\$\{top === "PLUS" \? " plus" : ""\}`\}/,
+    /\{top === "FREE" && !neutralHero \? \(\s*<div className="membership-status">\s*<div className="membership-status-row">\s*<span className="membership-badge">\{t\.badgeFree\}<\/span>\s*<span className="membership-status-text">\{t\.freeStatus\}<\/span>/,
   );
   assert.match(
     page,
-    /\{heroStatus \? \(\s*<span className=\{heroStatusClass\}>\{heroStatus\}<\/span>\s*\) : null\}/,
+    /\{statusSubText \? \(\s*<p className="membership-status-sub" role="status">\s*\{statusSubText\}\s*<\/p>\s*\) : null\}/,
   );
-  assert.match(page, /<h2 className="membership-title">\{heroTitle\}<\/h2>/);
+  // PLUS merged account card: PLUS badge, active status, pill, 26/700 title,
+  // benefit, detail divider, plan/until/renew lines and primary manage action.
+  const cardStart = page.indexOf('className="membership-account-card"');
+  const cardEnd = page.indexOf("{!neutralHero && errorText ?", cardStart);
+  assert.ok(cardStart > 0 && cardEnd > cardStart, "PLUS account card slice exists");
+  const card = page.slice(page.lastIndexOf("<section", cardStart), cardEnd);
+  assert.match(card, /<span className="membership-badge plus">\{t\.badgePlus\}<\/span>/);
+  assert.match(card, /<span className="membership-account-status">\{t\.activeStatus\}<\/span>/);
+  assert.match(card, /className="membership-account-title"[\s\S]*?\{t\.plusTitle\}/);
+  assert.match(card, /<p className="membership-benefit">\{t\.plusBenefit\}<\/p>/);
+  assert.match(card, /className="membership-account-detail"/);
+  assert.match(card, /className="membership-plan-line"/);
+  assert.match(card, /className="membership-until"[\s\S]*?t\.memberUntil\(fullUntil\)/);
+  assert.match(card, /className="membership-renew-line"/);
+  assert.match(card, /className="primary"[\s\S]*?t\.manageSubscription/);
+  assert.doesNotMatch(card, /t\.currentSubscription|t\.lede\b|t\.freeLede|t\.freeTitle/);
+  // Neutral card title/badge for checking/processing/blocked states.
+  assert.match(page, /\{neutralCard \? \(\s*<div className="membership-card">/);
+  assert.match(page, /<h2 className="membership-title">\{t\.statusTitle\}<\/h2>/);
+  assert.match(page, /const neutralCard = neutralHero \|\| \(top !== "FREE" && top !== "PLUS"\);/);
   assert.match(
     page,
-    /\{heroLede \? \(\s*<p className="membership-lede">\{heroLede\}<\/p>\s*\) : null\}/,
+    /const neutralBadgeText = neutralHero\s*\?\s*t\.badgeFree\s*:\s*top === "PROCESSING"\s*\?\s*t\.badgeProcessing\s*:\s*t\.badgeChecking;/,
   );
-  // No unconditional Plus title/lede remains in the hero.
-  assert.doesNotMatch(page, /<h2 className="membership-title">\{t\.plusTitle\}/);
-  assert.doesNotMatch(page, /<p className="membership-lede">\{t\.lede\}/);
+  // No legacy warn-tinted Plus card or hero vars remain.
+  assert.doesNotMatch(page, /membership-card\$\{top === "PLUS"/);
+  assert.doesNotMatch(page, /heroStatus|heroTitle|heroLede|membership-lede/);
+  // Accent system: selected plan, recommended tag, PLUS badge and merged card
+  // use accent tokens; warn is reserved for the auto-renew-off warning.
+  assert.match(
+    css,
+    /\.plan-card\.selected\s*\{[^}]*border-color:\s*var\(--accent-ink\);[^}]*background:\s*var\(--accent-dim\);[^}]*box-shadow:\s*0 0 0 1px var\(--accent-ink\);/,
+  );
+  assert.match(css, /\.plan-tag\s*\{[^}]*color:\s*var\(--accent-ink\);/);
+  assert.match(
+    css,
+    /\.membership-badge\.plus\s*\{[^}]*border-color:\s*var\(--accent-border-strong\);[^}]*background:\s*var\(--surface\);[^}]*color:\s*var\(--accent-ink\);/,
+  );
+  assert.match(
+    css,
+    /\.membership-account-card\s*\{[^}]*border:\s*1px solid var\(--accent-border-strong\);[^}]*background:\s*var\(--accent-dim\);/,
+  );
+  assert.match(css, /\.membership-renew-note\.warn\s*\{[^}]*color:\s*var\(--warn-ink\);/);
 });
 
-test("upgrade heading renders only in the iOS FREE purchase branch before plans", () => {
-  assert.match(
-    page,
-    /const showUpgradeHeading = top === "FREE" && iosStore && !neutralHero;/,
-  );
-  const headingAt = page.indexOf(
-    '<h3 className="membership-upgrade-heading">{t.upgradeHeading}</h3>',
-  );
-  const addressAt = page.indexOf("t.addressBindingNote");
+test("upgrade section renders inside the iOS FREE branch before the plan list", () => {
   const freeAt = page.indexOf('{top === "FREE" && !neutralHero ?');
-  const plansAt = page.indexOf('className="plan-wrap"');
-  assert.ok(headingAt > 0, "upgrade heading is rendered");
+  const upgradeAt = page.indexOf('className="membership-upgrade"', freeAt);
+  const headingAt = page.indexOf("t.upgradeHeading", upgradeAt);
+  const benefitAt = page.indexOf("t.plusBenefit", upgradeAt);
+  const plansAt = page.indexOf('className="plan-wrap"', upgradeAt);
+  const actionsAt = page.indexOf('className="membership-actions"', upgradeAt);
+  const renewAt = page.indexOf("t.autoRenewNoteTerm", upgradeAt);
   assert.ok(
-    headingAt < addressAt && addressAt < freeAt && freeAt < plansAt,
-    "heading sits above the address note and the iOS plan list",
+    freeAt > 0 &&
+      upgradeAt > freeAt &&
+      headingAt > upgradeAt &&
+      benefitAt > headingAt &&
+      plansAt > benefitAt &&
+      actionsAt > plansAt &&
+      renewAt > actionsAt,
+    "upgrade heading → benefit → plan list → subscribe → auto-renew note",
   );
   assert.match(
     page,
-    /\{showUpgradeHeading \? \(\s*<h3 className="membership-upgrade-heading">\{t\.upgradeHeading\}<\/h3>\s*\) : null\}/,
+    /<h3\s*className="membership-section-title"\s*id="membership-upgrade-title"\s*>\s*\{t\.upgradeHeading\}\s*<\/h3>/,
   );
-  // Android/desktop/web FREE branches never render plans or the heading.
+  assert.match(page, /<p className="membership-benefit">\{t\.plusBenefit\}<\/p>/);
+  assert.doesNotMatch(page, /membership-upgrade-heading|showUpgradeHeading/);
   assert.match(page, /const iosStore = platform === "ios";/);
-  assert.doesNotMatch(page, /aria-live[^>]*membership-upgrade-heading/);
+  assert.doesNotMatch(page, /aria-live[^>]*membership-upgrade-title/);
 });
 
-test("FREE plan A copy and neutral styles stay aligned with the design draft", () => {
+test("redesigned copy and accent styles stay aligned with the design spec", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(en.freeStatus, "Not subscribed to Plus");
   assert.equal(zh.freeStatus, "尚未订阅 Plus");
-  assert.equal(en.freeTitle, "Free plan");
-  assert.equal(zh.freeTitle, "免费版");
+  assert.equal(en.badgeFree, "Free plan");
+  assert.equal(zh.badgeFree, "免费版");
   assert.equal(
-    en.freeLede,
-    "Receiving messages is always free. Subscribe to Plus to send photos and voice messages.",
+    en.plusBenefit,
+    "Send photos and voice messages. Receiving messages is always free.",
   );
-  assert.equal(
-    zh.freeLede,
-    "接收消息永远免费。订阅 Plus 后可发送图片和语音消息。",
-  );
+  assert.equal(zh.plusBenefit, "发送图片和语音消息。接收消息永远免费。");
   assert.equal(en.statusTitle, "Membership status");
   assert.equal(zh.statusTitle, "会员状态");
   assert.equal(en.upgradeHeading, "Upgrade to Plus");
   assert.equal(zh.upgradeHeading, "升级到 Plus");
-  assert.doesNotMatch(en.freeLede, /Membership follows this address/);
-  assert.doesNotMatch(zh.freeLede, /会员跟随此地址/);
-  // Plus copy stays unchanged for active PLUS and cross-channel read-only.
   assert.equal(
-    en.lede,
-    "Send photos and voice messages. Receiving is always free. Membership follows this address.",
+    en.bindingNoteShortFree,
+    "Membership is tied to this address. If you change addresses or delete your server account, it can’t be restored.",
   );
   assert.equal(
-    zh.lede,
-    "可发送图片与语音消息。接收永远免费。会员跟随此地址。",
+    zh.bindingNoteShortFree,
+    "订阅权益绑定当前地址；更换地址或删除服务端账号后无法恢复。",
   );
-  // CSS: neutral hero/title by default, brass only on active PLUS, and a
-  // separate neutral status + upgrade heading.
-  assert.match(css, /\.membership-badge-row\s*\{[^}]*flex-wrap:\s*wrap;/);
-  assert.match(css, /\.membership-title\s*\{[^}]*color:\s*var\(--text\);/);
+  assert.equal(
+    en.bindingNoteShortPlus,
+    "Your membership is tied to this address. If you change addresses or delete your server account, it can’t be restored. Manage your subscription in the App Store.",
+  );
+  assert.equal(
+    zh.bindingNoteShortPlus,
+    "会员绑定当前地址；更换地址或删除服务端账号后无法恢复。管理订阅请在 App Store 操作。",
+  );
+  assert.equal(en.detailsToggle, "Subscription details");
+  assert.equal(zh.detailsToggle, "订阅说明");
+  // Retired hero/lede copy is gone.
+  for (const key of ["freeTitle", "freeLede", "lede"]) {
+    assert.ok(!(key in en), `en.${key} retired`);
+    assert.ok(!(key in zh), `zh.${key} retired`);
+  }
+  assert.doesNotMatch(en.plusBenefit, /Membership follows this address/);
+  assert.doesNotMatch(zh.plusBenefit, /会员跟随此地址/);
+  // CSS: neutral status strip, 20/700 section title, 16/400 benefit.
   assert.match(
     css,
-    /\.membership-card\.plus \.membership-title\s*\{\s*color:\s*var\(--warn-ink\);\s*\}/,
-  );
-  assert.match(css, /\.membership-renew\s*\{[^}]*color:\s*var\(--warn-ink\);/);
-  assert.match(
-    css,
-    /\.membership-renew\.neutral\s*\{[^}]*font-size:\s*13px;[^}]*color:\s*var\(--text-muted\);/,
+    /\.membership-status\s*\{[^}]*background:\s*var\(--surface-2\);/,
   );
   assert.match(
     css,
-    /\.membership-upgrade-heading\s*\{[^}]*font-size:\s*15px;[^}]*font-weight:\s*600;[^}]*color:\s*var\(--text\);/,
+    /\.membership-status-text\s*\{[^}]*font-size:\s*16px;[^}]*font-weight:\s*600;[^}]*color:\s*var\(--text-body\);/,
+  );
+  assert.match(
+    css,
+    /\.membership-section-title\s*\{[^}]*font-size:\s*20px;[^}]*font-weight:\s*700;[^}]*color:\s*var\(--text\);/,
+  );
+  assert.match(
+    css,
+    /\.membership-benefit\s*\{[^}]*font-size:\s*16px;[^}]*font-weight:\s*400;[^}]*color:\s*var\(--text-body\);/,
+  );
+  assert.match(
+    css,
+    /\.membership-title\s*\{[^}]*font-size:\s*20px;[^}]*font-weight:\s*700;[^}]*color:\s*var\(--text\);/,
+  );
+  assert.doesNotMatch(
+    css,
+    /\.membership-card\.plus|\.membership-renew\s*\{|\.membership-upgrade-heading|\.membership-lede/,
   );
 });
 
@@ -417,7 +497,8 @@ test("membership i18n has en/zh parity and high-fidelity copy", () => {
   }
   assert.equal(membershipStrings("en").pageTitle, "Membership");
   assert.equal(membershipStrings("zh-Hans").pageTitle, "会员");
-  assert.equal(en.badgeFree, "FREE");
+  assert.equal(en.badgeFree, "Free plan");
+  assert.equal(zh.badgeFree, "免费版");
   assert.equal(en.badgePlus, "PLUS");
   assert.equal(en.badgeProcessing, "PROCESSING");
   assert.equal(en.badgeChecking, "CHECKING");
@@ -426,11 +507,61 @@ test("membership i18n has en/zh parity and high-fidelity copy", () => {
   assert.equal(en.planQuarterlyLabel, "Quarterly");
   assert.equal(zh.planAnnualLabel, "年度订阅");
   assert.equal(zh.planQuarterlyLabel, "季度订阅");
-  assert.equal(en.subscribeWithPrice("US$359.99"), "Subscribe — US$359.99");
-  assert.equal(en.switchToAnnualWithPrice("US$359.99"), "Switch to annual — US$359.99");
-  assert.equal(en.switchToQuarterlyWithPrice("US$105.99"), "Switch to quarterly — US$105.99");
-  assert.equal(zh.switchToAnnualWithPrice("US$359.99"), "切换到年度订阅 — US$359.99");
-  assert.equal(zh.switchToQuarterlyWithPrice("US$105.99"), "切换到季度订阅 — US$105.99");
+  assert.equal(en.planAnnualSub, "Auto-renews every 12 months");
+  assert.equal(zh.planAnnualSub, "每 12 个月自动续订");
+  assert.equal(en.planQuarterlySub, "Auto-renews every 3 months");
+  assert.equal(zh.planQuarterlySub, "每 3 个月自动续订");
+  assert.equal(en.periodAnnual, "/ year");
+  assert.equal(zh.periodAnnual, "/ 年");
+  assert.equal(en.periodQuarterly, "/ 3 months");
+  assert.equal(zh.periodQuarterly, "/ 3 个月");
+  assert.equal(en.subscribeAnnualWithPrice("US$359.99"), "Subscribe to Annual · US$359.99 / year");
+  assert.equal(
+    en.subscribeQuarterlyWithPrice("US$105.99"),
+    "Subscribe to Quarterly · US$105.99 / 3 months",
+  );
+  assert.equal(zh.subscribeAnnualWithPrice("US$359.99"), "订阅年度方案 · US$359.99 / 年");
+  assert.equal(
+    zh.subscribeQuarterlyWithPrice("US$105.99"),
+    "订阅季度方案 · US$105.99 / 3 个月",
+  );
+  assert.equal(
+    en.autoRenewNoteTerm("12 months"),
+    "Auto-renews every 12 months. Cancel anytime in the App Store; access continues until the end of the current period.",
+  );
+  assert.equal(
+    zh.autoRenewNoteTerm("3 个月"),
+    "每 3 个月自动续订，可随时在 App Store 取消；取消后当前周期结束前仍可使用。",
+  );
+  assert.equal(en.autoRenewOnLine, "Renews automatically on expiry");
+  assert.equal(zh.autoRenewOnLine, "到期后自动续订");
+  assert.equal(en.memberUntil("Jan 2, 2027, 11:38 AM"), "Valid until Jan 2, 2027, 11:38 AM");
+  assert.equal(zh.memberUntil("2027年1月2日 11:38"), "有效期至 2027年1月2日 11:38");
+  assert.equal(
+    en.switchToPlanWithPrice("Quarterly", "US$105.99 / 3 months"),
+    "Switch to Quarterly · US$105.99 / 3 months",
+  );
+  assert.equal(
+    zh.switchToPlanWithPrice("季度订阅", "US$105.99 / 3 个月"),
+    "切换到季度订阅 · US$105.99 / 3 个月",
+  );
+  assert.equal(
+    en.switchRuleDowngrade,
+    "Downgrades take effect at the end of the current period.",
+  );
+  assert.equal(zh.switchRuleDowngrade, "降级将在当前周期结束后生效。");
+  assert.equal(en.switchRuleUpgrade, "Upgrades take effect immediately with proration.");
+  assert.equal(zh.switchRuleUpgrade, "升级即时生效并按比例结算。");
+  assert.equal(en.switchRulesToggle, "Change rules");
+  assert.equal(zh.switchRulesToggle, "变更规则");
+  assert.equal(
+    en.switchRules,
+    "Upgrades take effect immediately with proration; downgrades apply at the end of the current period. The App Store confirmation page is final.",
+  );
+  assert.equal(
+    zh.switchRules,
+    "升级即时生效并按比例结算；降级在当前周期结束后生效。最终以 App Store 确认页为准。",
+  );
   assert.equal(en.purchaseFailed, "Purchase didn’t complete. Please try again.");
   assert.equal(zh.purchaseFailed, "购买未完成，请重试。");
   assert.equal(
@@ -482,8 +613,8 @@ test("membership i18n has en/zh parity and high-fidelity copy", () => {
   assert.equal(membershipPlatformNote("android", en), en.androidNote);
   assert.equal(membershipPlatformNote("macos", zh), zh.desktopNote);
   assert.equal(
-    formatMembershipDateWithZone(Date.parse("2026-12-20T11:03:05Z"), en, "Asia/Shanghai"),
-    "2026-12-20 19:03 (UTC+8)",
+    formatMembershipDateLocal(Date.parse("2026-12-20T11:03:05Z"), en, "Asia/Shanghai"),
+    "Dec 20, 2026, 7:03 PM",
   );
   // Constants must stay aligned between state and product constants.
   assert.equal(MEMBERSHIP_CONFIRM_POLL_DELAYS_MS[0], 0);
@@ -503,13 +634,15 @@ test("Android membership page hides App Store/Apple copy and shows Google Play r
   assert.match(page, /const iosStore = platform === "ios";/);
   // FREE purchase surfaces live only in the iOSStore branch; Android/desktop
   // keep the platformNote branch, and the purchasable FREE page no longer
-  // renders a restore entry.
-  const freeStart = page.indexOf('{top === "FREE" && !neutralHero ?');
-  const plusStart = page.indexOf('{top === "PLUS" && status ?');
-  const freeBranch = page.slice(freeStart, plusStart);
+  // renders a restore entry. The FREE status strip shares the top-state guard,
+  // so the upgrade branch is the second FREE marker (after the PLUS card).
+  const accountCardAt = page.indexOf('className="membership-account-card"');
+  const freeStart = page.indexOf('{top === "FREE" && !neutralHero ?', accountCardAt);
+  const plusSecondaryAt = page.indexOf('{top === "PLUS" && status ? (', freeStart);
+  const freeBranch = page.slice(freeStart, plusSecondaryAt);
   assert.match(
     freeBranch,
-    /iosStore \? \([\s\S]*?t\.subscribeWithPrice\(price\)[\s\S]*?<\/>\s*\)\s*:\s*\(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)/,
+    /iosStore \? \([\s\S]*?t\.subscribeAnnualWithPrice\(price\)[\s\S]*?t\.subscribeQuarterlyWithPrice\(price\)[\s\S]*?<\/section>\s*\)\s*:\s*\(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)/,
   );
   assert.doesNotMatch(
     freeBranch,
@@ -534,10 +667,9 @@ test("Android membership page hides App Store/Apple copy and shows Google Play r
   );
   assert.match(
     footerExpr,
-    /platform === "android"\s*\?\s*top === "PROCESSING"\s*\?\s*platformNote\s*:\s*""/,
+    /!neutralHero && platform === "android" && top === "PROCESSING"\s*\?\s*platformNote\s*:\s*""/,
   );
-  assert.match(footerExpr, /t\.renewUnknownNote/);
-  assert.match(footerExpr, /t\.autoRenewNote/);
+  assert.doesNotMatch(footerExpr, /autoRenewNote|renewUnknownNote/);
   assert.match(
     page,
     /\{footerNote \? \(\s*<p className="membership-note">\{footerNote\}<\/p>\s*\) : null\}/,
@@ -567,9 +699,12 @@ test("Android membership page hides App Store/Apple copy and shows Google Play r
 test("purchasable iOS FREE page drops the restore entry while keeping plans, subscribe and notices", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
-  const freeStart = page.indexOf('{top === "FREE" && !neutralHero ?');
-  const plusStart = page.indexOf('{top === "PLUS" && status ?');
-  const freeBranch = page.slice(freeStart, plusStart);
+  const freeStart = page.indexOf(
+    '{top === "FREE" && !neutralHero ?',
+    page.indexOf('className="membership-account-card"'),
+  );
+  const plusSecondaryAt = page.indexOf('{top === "PLUS" && status ? (', freeStart);
+  const freeBranch = page.slice(freeStart, plusSecondaryAt);
   // No restore button/hint/controller entry on the page at all.
   assert.doesNotMatch(page, /membership-restore-link|membership-restore-hint/);
   assert.doesNotMatch(page, /t\.restoreHint|\bt\.restore\b|controller\.restore|restoreReady/);
@@ -581,7 +716,7 @@ test("purchasable iOS FREE page drops the restore entry while keeping plans, sub
   // Plans, subscribe button and purchase gate still render in the iOS branch.
   assert.match(
     freeBranch,
-    /iosStore \? \([\s\S]*?className="plan-wrap"[\s\S]*?\{planCards\}[\s\S]*?className="membership-actions"[\s\S]*?disabled=\{!purchaseReady\}[\s\S]*?controller\.purchase\(plan\)[\s\S]*?\{price \? t\.subscribeWithPrice\(price\) : t\.subscribe\}[\s\S]*?<\/>\s*\)\s*:\s*\(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)/,
+    /iosStore \? \([\s\S]*?className="plan-wrap"[\s\S]*?\{planCards\}[\s\S]*?className="membership-actions"[\s\S]*?disabled=\{!purchaseReady\}[\s\S]*?controller\.purchase\(plan\)[\s\S]*?t\.subscribeAnnualWithPrice[\s\S]*?t\.subscribeQuarterlyWithPrice[\s\S]*?<\/section>\s*\)\s*:\s*\(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)/,
   );
   // #8a unbound-ended FREE shows the neutral ended notice, never a restore CTA.
   assert.match(
@@ -622,9 +757,18 @@ test("P3-2 quarterly PLUS with unknown autoRenew shows no pill and generic App S
     page.indexOf("const footerNote ="),
     page.indexOf("const showFooter ="),
   );
-  // The footer note keys off autoRenew/managed, never the plan branch.
+  // The footer note keys off autoRenew/managed, never the plan branch; the
+  // auto-renew status lives in the merged account card instead of the footer.
   assert.doesNotMatch(footerExpr, /quarterly|currentPlan|tier/);
-  assert.match(footerExpr, /status\?\.autoRenew !== true/);
+  assert.doesNotMatch(footerExpr, /autoRenew|renewUnknownNote/);
+  assert.match(
+    page,
+    /showAutoRenewStatus && status\.autoRenew === true \? \(\s*<span className="membership-renew-note">\s*\{t\.autoRenewOnLine\}/,
+  );
+  assert.match(
+    page,
+    /showAutoRenewStatus && status\.autoRenew === false \? \(\s*remaining \? \(/,
+  );
   // Strict comparisons mean undefined (unknown) matches neither pill.
   assert.match(page, /showAutoRenewStatus && status\.autoRenew === true \?/);
   assert.match(page, /showAutoRenewStatus && status\.autoRenew === false \?/);
@@ -788,14 +932,26 @@ test("membership page shows the address-binding warning in FREE and PLUS in both
   assert.match(zh.addressBindingNotePurchasable, /可在 App Store 管理订阅/);
   assert.match(zh.addressBindingNotePurchasable, /另一个 Keel 账号/);
   assert.doesNotMatch(en.addressBindingNotePurchasable, /cancel[^.]*subscribe again/i);
-  const render =
-    /\{!neutralHero && \(top === "FREE" \|\| top === "PLUS"\) \? \(\s*<p className="membership-note">\s*\{canPurchase \? t\.addressBindingNotePurchasable : t\.addressBindingNote\}\s*<\/p>\s*\) : null\}/;
-  assert.match(page, render);
-  const noteAt = page.indexOf("{canPurchase ? t.addressBindingNotePurchasable : t.addressBindingNote}");
+  // Full original text moves into the footer disclosure; the short binding
+  // line stays visible in both states.
+  assert.match(
+    page,
+    /<button\s*className="membership-disclosure-toggle"\s*type="button"\s*aria-expanded=\{detailsOpen\}\s*aria-controls="mp-binding-details"\s*onClick=\{\(\) => setDetailsOpen\(\(open\) => !open\)\}\s*>\s*\{t\.detailsToggle\}/,
+  );
+  assert.match(
+    page,
+    /<div\s*className="membership-disclosure-panel"\s*id="mp-binding-details"\s*hidden=\{!detailsOpen\}\s*>\s*\{canPurchase\s*\?\s*t\.addressBindingNotePurchasable\s*:\s*t\.addressBindingNote\}\s*<\/div>/,
+  );
+  assert.match(
+    page,
+    /\{top === "PLUS"\s*\?\s*t\.bindingNoteShortPlus\s*:\s*t\.bindingNoteShortFree\}/,
+  );
+  const detailsAt = page.indexOf('id="mp-binding-details"');
   const freeAt = page.indexOf('{top === "FREE" && !neutralHero ?');
+  const plusSecondaryAt = page.indexOf('{top === "PLUS" && status ? (', freeAt);
   assert.ok(
-    noteAt > 0 && noteAt < freeAt,
-    "the warning renders before FREE plan cards, subscribe and restore",
+    detailsAt > plusSecondaryAt,
+    "the footer disclosure renders after the FREE/PLUS main content",
   );
   // The existing store-notice gate stays intact and single-sited.
   assert.match(page, /\{!neutralHero && \(top === "FREE" \|\| top === "PLUS"\) && noticeText \?/);
@@ -894,13 +1050,19 @@ test("cross-channel PLUS is read-only and uses source-aware channel notes", () =
   );
   assert.match(page, /showAutoRenewStatus && status\.autoRenew === true \?/);
   assert.match(page, /showAutoRenewStatus && status\.autoRenew === false \?/);
-  assert.match(page, /remaining && showAutoRenewStatus/);
-  assert.match(page, /\{managed && !crossChannelReadOnly \? \([\s\S]*?membership-manage-button/);
+  assert.match(
+    page,
+    /showAutoRenewStatus && status\.autoRenew === false \?[\s\S]*?remaining[\s\S]*?membership-renew-note warn/,
+  );
+  assert.match(
+    page,
+    /\{managed && !crossChannelReadOnly \? \([\s\S]*?t\.manageSubscription/,
+  );
   assert.match(page, /\{!managed \|\| crossChannelReadOnly \? null : operation \?/);
   assert.match(page, /\{manageOpen && managed && !crossChannelReadOnly \? \(/);
   assert.match(page, /const showAutoRenewStatus = managed \|\| crossChannelReadOnly;/);
-  // Channel note replaces the old platform-only note in PLUS; footer App
-  // Store renewal copy is suppressed for cross-channel read-only states.
+  // Channel note replaces the old platform-only note in PLUS; the footer no
+  // longer carries renewal copy (auto-renew lives in the merged card).
   assert.match(
     page,
     /const channelNote =\s*crossChannelReadOnly && status\s*\? membershipChannelNote\(status\.source, t\)\s*: "";/,
@@ -914,11 +1076,15 @@ test("cross-channel PLUS is read-only and uses source-aware channel notes", () =
     page.indexOf("const footerNote ="),
     page.indexOf("const showFooter ="),
   );
-  assert.match(footerExpr, /crossChannelReadOnly\s*\?\s*""/);
+  assert.doesNotMatch(footerExpr, /crossChannelReadOnly|autoRenewNote|renewUnknownNote/);
   // FREE keeps the existing Android note and purchase/unavailable behavior.
+  const freeStart = page.indexOf(
+    '{top === "FREE" && !neutralHero ?',
+    page.indexOf('className="membership-account-card"'),
+  );
   const freeBranch = page.slice(
-    page.indexOf('{top === "FREE" && !neutralHero ?'),
-    page.indexOf('{top === "PLUS" && status ?'),
+    freeStart,
+    page.indexOf('{top === "PLUS" && status ? (', freeStart),
   );
   assert.match(freeBranch, /platformNote/);
   assert.match(freeBranch, /t\.purchaseUnavailable/);
@@ -953,21 +1119,23 @@ test("v3.4 page derives probe-aware state and neutral hero for blocked/unbound/f
   );
   assert.match(
     page,
-    /const showUpgradeHeading = top === "FREE" && iosStore && !neutralHero;/,
-  );
-  assert.match(
-    page,
     /const checkingLabel = probeChecking \? t\.checkingEntitlement : t\.checkingStatus;/,
   );
-  // Neutral hero: FREE badge, no status pill/lede, title is "Membership status".
-  const heroStart = page.indexOf("const heroStatus =");
-  const heroEnd = page.indexOf("const platformNote =", heroStart);
-  const hero = page.slice(heroStart, heroEnd);
-  assert.match(hero, /const heroStatus = neutralHero\s*\?\s*null\s*:/);
-  assert.match(hero, /const heroTitle = neutralHero\s*\?\s*t\.statusTitle\s*:/);
-  assert.match(hero, /const heroLede = neutralHero\s*\?\s*null\s*:/);
-  assert.match(page, /const badgeClass = neutralHero\s*\?\s*""\s*:/);
-  assert.match(page, /const badgeText = neutralHero\s*\?\s*t\.badgeFree\s*:/);
+  // Neutral card: FREE badge for blocked/unbound/failed, CHECKING/PROCESSING
+  // badges otherwise; the card title is "Membership status".
+  const neutralStart = page.indexOf("const neutralCard =");
+  const neutralEnd = page.indexOf("const platformNote =", neutralStart);
+  const neutral = page.slice(neutralStart, neutralEnd);
+  assert.match(
+    neutral,
+    /const neutralCard = neutralHero \|\| \(top !== "FREE" && top !== "PLUS"\);/,
+  );
+  assert.match(neutral, /const neutralBadgeText = neutralHero\s*\?\s*t\.badgeFree/);
+  assert.match(
+    page,
+    /\{neutralCard \? \(\s*<div className="membership-card">[\s\S]*?<h2 className="membership-title">\{t\.statusTitle\}<\/h2>/,
+  );
+  assert.doesNotMatch(page, /const showUpgradeHeading|badgeClass|badgeText =/);
   // The hero title and the conflict card title come from distinct sources.
   assert.match(
     page,
@@ -1060,14 +1228,21 @@ test("v3.4 blocked and unbound cards render neutral structure, actions, support 
   assert.match(page, /\{!neutralHero && bannerText \? \(/);
   assert.match(page, /\{!neutralHero && errorText \? \(/);
   assert.match(page, /\{!neutralHero && \(top === "FREE" \|\| top === "PLUS"\) && noticeText \? \(/);
-  assert.match(page, /\{!neutralHero && \(top === "FREE" \|\| top === "PLUS"\) \? \(\s*<p className="membership-note">\s*\{canPurchase \? t\.addressBindingNotePurchasable : t\.addressBindingNote\}\s*<\/p>\s*\) : null\}/);
-  assert.match(page, /\{showUpgradeHeading \? \(/);
+  assert.match(
+    page,
+    /\{canPurchase\s*\?\s*t\.addressBindingNotePurchasable\s*:\s*t\.addressBindingNote\}/,
+  );
+  assert.match(page, /\{neutralCard \? \(/);
   assert.match(page, /\{top === "FREE" && !neutralHero \? \(/);
-  assert.match(page, /const footerNote = neutralHero\s*\?\s*""\s*:/);
+  assert.match(
+    page,
+    /const footerNote =\s*!neutralHero && platform === "android" && top === "PROCESSING"/,
+  );
   assert.match(page, /const showFooter = top === "FREE" \|\| top === "PLUS" \|\| top === "PROCESSING";/);
   assert.equal(page.match(/t\.freeStatus/g)?.length, 1);
-  assert.equal(page.match(/t\.freeLede/g)?.length, 1);
-  assert.equal(page.match(/t\.autoRenewNote/g)?.length, 1);
+  assert.equal(page.match(/t\.freeLede/g)?.length ?? 0, 0);
+  assert.equal(page.match(/t\.autoRenewNoteTerm/g)?.length, 1);
+  assert.equal(page.match(/t\.plusBenefit/g)?.length, 2);
   // PLUS is never hidden by probe states.
   assert.match(page, /\{top === "PLUS" && status \? \(/);
 });
@@ -1114,10 +1289,22 @@ test("v3.4 probe failed and probe checking render retry/checking states without 
     page,
     /const probeBackoffMs =\s*probe\.status === "failed" &&\s*probe\.failedAt !== undefined &&\s*probe\.retryAfterMs !== undefined\s*\?\s*Math\.max\(0, probe\.failedAt \+ probe\.retryAfterMs - now\)\s*:\s*0;/,
   );
-  // Probe-checking uses the entitlement-specific checking copy in the hero.
+  // Probe-checking uses the entitlement-specific checking copy in the neutral card.
+  const neutralStart = page.indexOf("{neutralCard ? (");
+  const freeStripStart = page.indexOf('{top === "FREE" && !neutralHero ? (', neutralStart);
+  assert.ok(
+    neutralStart > 0 && freeStripStart > neutralStart,
+    "neutral status card renders before the FREE status strip",
+  );
   assert.match(
-    page,
-    /\{checkingLabel\}\s*<\/p>\s*\)\s*\) : null\}\s*<\/div>\s*\{!neutralHero && errorText \?/,
+    page.slice(neutralStart, freeStripStart),
+    /\{checkingLabel\}\s*<\/p>\s*\)\s*\) : null\}\s*<\/div>\s*\) : null\}/,
+  );
+  const plusCardAt = page.indexOf('className="membership-account-card"', freeStripStart);
+  const errorAt = page.indexOf("{!neutralHero && errorText ?");
+  assert.ok(
+    plusCardAt > freeStripStart && errorAt > plusCardAt,
+    "status area renders before the error notice",
   );
   assert.equal(page.match(/\{checkingLabel\}/g)?.length, 2);
 });
@@ -1146,7 +1333,7 @@ test("v3.4 recheck disables with aria-busy, restores focus and #22 uses a sticky
   // #22 strong prompt: role=alert at the very top, permanent, no retry button,
   // neutral copy until ownership-check confirms bound_other.
   const alertStart = page.indexOf("{conflictAlert ? (");
-  const heroStart = page.indexOf("<div className={`membership-card");
+  const heroStart = page.indexOf('<div className="membership-card">');
   assert.ok(alertStart > 0 && heroStart > alertStart, "alert renders above hero card");
   const alert = page.slice(alertStart, heroStart);
   assert.match(alert, /className="membership-conflict-alert" role="alert"/);
@@ -1327,13 +1514,17 @@ test("v3.4 Android canPurchase=false keeps legacy copy and page branches", () =>
     page,
     /const platformNote =\s*platform === "android"\s*\? t\.androidNote\s*:\s*platform !== "ios"\s*\?\s*t\.desktopNote\s*:\s*"";/,
   );
+  const freeStart = page.indexOf(
+    '{top === "FREE" && !neutralHero ?',
+    page.indexOf('className="membership-account-card"'),
+  );
   const freeBranch = page.slice(
-    page.indexOf('{top === "FREE" && !neutralHero ?'),
-    page.indexOf('{top === "PLUS" && status ?'),
+    freeStart,
+    page.indexOf('{top === "PLUS" && status ? (', freeStart),
   );
   assert.match(
     freeBranch,
-    /mobileStore \? \(\s*iosStore \? \(\s*<>/,
+    /mobileStore \? \(\s*iosStore \? \(\s*<section/,
   );
   assert.match(
     freeBranch,
@@ -1352,11 +1543,15 @@ test("v3.4 Android canPurchase=false keeps legacy copy and page branches", () =>
   // Legacy addressBindingNote and membershipEnded stay for !canPurchase.
   assert.match(
     page,
-    /\{canPurchase \? t\.addressBindingNotePurchasable : t\.addressBindingNote\}/,
+    /canPurchase\s*\?\s*t\.addressBindingNotePurchasable\s*:\s*t\.addressBindingNote/,
   );
   assert.match(
     page,
-    /store\.notice === "membershipEnded"\s*\?\s*canPurchase\s*\?\s*fullUntil\s*\?\s*t\.expiredOwnNote\(fullUntil\)\s*:\s*t\.unboundEndedNote\s*:\s*t\.membershipEnded/,
+    /const statusSubText =[\s\S]*?store\.notice === "membershipEnded"[\s\S]*?t\.expiredOwnNote\(fullUntil\)/,
+  );
+  assert.match(
+    page,
+    /store\.notice === "membershipEnded"\s*\?\s*canPurchase\s*\?\s*fullUntil\s*\?\s*""\s*:\s*t\.unboundEndedNote\s*:\s*t\.membershipEnded/,
   );
   // #8a neutral ended note is gated to canPurchase FREE.
   assert.match(
@@ -1511,11 +1706,11 @@ test("v3.4 conflict copy, curly apostrophes and locale parity", () => {
   assert.equal(zh.probeFailedRetry, "重试");
   assert.equal(
     en.expiredOwnNote("Jan 1, 2026"),
-    "Your membership ended on Jan 1, 2026. You can subscribe again.",
+    "Plus ended on Jan 1, 2026. You can subscribe again.",
   );
   assert.equal(
     zh.expiredOwnNote("2026年1月1日"),
-    "会员已于 2026年1月1日 到期，可重新订阅。",
+    "Plus 已于 2026年1月1日 到期，可重新订阅。",
   );
   assert.equal(
     en.addressBindingNotePurchasable,
@@ -1602,7 +1797,7 @@ test("v3.4 conflict CSS covers 44pt targets, wrapping and semantic tokens", () =
   );
   assert.match(
     added,
-    /\.membership-conflict-actions > button \{[^}]*min-height: 44px;[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/,
+    /\.membership-conflict-actions > button \{[^}]*min-height: 48px;[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/,
   );
   assert.match(
     added,

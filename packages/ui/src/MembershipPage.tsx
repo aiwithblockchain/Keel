@@ -13,7 +13,7 @@ import { useMembership, useMembershipController } from "./CoreProvider.tsx";
 import { useDialogFocus } from "./dialogFocus.ts";
 import "./membership.css";
 import {
-  formatMembershipDateWithZone,
+  formatMembershipDateLocal,
   formatMembershipRemaining,
   membershipChannelNote,
   membershipErrorStrings,
@@ -175,6 +175,8 @@ export function MembershipPage({
   const [checkingRetry, setCheckingRetry] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const manageDialogRef = useRef<HTMLDivElement | null>(null);
   const manageReturnRef = useRef<HTMLElement | null>(null);
   const conflictTitleRef = useRef<HTMLHeadingElement | null>(null);
@@ -313,7 +315,7 @@ export function MembershipPage({
   const iosStore = platform === "ios";
   const status = snapshot?.status;
   const until = status && status.until > 0 ? status.until : 0;
-  const fullUntil = until > 0 ? formatMembershipDateWithZone(until, t) : "";
+  const fullUntil = until > 0 ? formatMembershipDateLocal(until, t) : "";
   const remaining =
     until > now ? formatMembershipRemaining(until - now, t) : "";
   const currentPlan = membershipTierPlan(status?.tier);
@@ -356,11 +358,21 @@ export function MembershipPage({
   const errorText = store.error
     ? membershipErrorStrings(store.error.code, t.locale)
     : "";
+  // Expired-own expiry joins the FREE status strip as its second line; every
+  // other notice keeps the neutral notice card below the strip.
+  const statusSubText =
+    !neutralHero &&
+    top === "FREE" &&
+    canPurchase &&
+    store.notice === "membershipEnded" &&
+    fullUntil
+      ? t.expiredOwnNote(fullUntil)
+      : "";
   const noticeText =
     store.notice === "membershipEnded"
       ? canPurchase
         ? fullUntil
-          ? t.expiredOwnNote(fullUntil)
+          ? ""
           : t.unboundEndedNote
         : t.membershipEnded
       : store.notice === "awaitingNotApproved"
@@ -436,63 +448,17 @@ export function MembershipPage({
     group.querySelector<HTMLButtonElement>(`[data-plan="${next}"]`)?.focus();
   }
 
-  const badgeClass = neutralHero
-    ? ""
-    : top === "PLUS"
-      ? " plus"
-      : top === "FREE"
-        ? ""
-        : top === "PROCESSING"
-          ? " processing"
-          : "";
-  const badgeText = neutralHero
+  // Neutral states (CHECKING/CHECK_FAILED/PROCESSING and blocked/unbound/
+  // probe-failed) keep the neutral status card; FREE uses the compact status
+  // strip and PLUS uses the merged account card.
+  const neutralCard = neutralHero || (top !== "FREE" && top !== "PLUS");
+  const neutralBadgeClass =
+    !neutralHero && top === "PROCESSING" ? " processing" : "";
+  const neutralBadgeText = neutralHero
     ? t.badgeFree
-    : top === "PLUS"
-      ? t.badgePlus
-      : top === "FREE"
-        ? t.badgeFree
-        : top === "PROCESSING"
-          ? t.badgeProcessing
-          : t.badgeChecking;
-  const headerValue =
-    top === "PLUS"
-      ? crossChannelReadOnly
-        ? t.activeStatus
-        : operation
-          ? operation.phase === "AWAITING_APPROVAL"
-            ? t.awaitingTitle
-            : operation.kind === "switch" || operation.fromEntitlement === "plus"
-              ? t.changePlan
-              : t.processingValue
-          : t.activeStatus
-      : top === "PROCESSING"
-        ? t.processingValue
-        : null;
-
-  // Blocked / unbound / probe-failed pages use a neutral hero (FREE badge,
-  // "Membership status") with no subtitle; state titles live in the card only.
-  const heroStatus = neutralHero
-    ? null
-    : top === "FREE"
-      ? t.freeStatus
-      : headerValue;
-  const heroStatusClass =
-    top === "PLUS" ? "membership-renew" : "membership-renew neutral";
-  const heroTitle = neutralHero
-    ? t.statusTitle
-    : top === "PLUS"
-      ? t.plusTitle
-      : top === "FREE"
-        ? t.freeTitle
-        : t.statusTitle;
-  const heroLede = neutralHero
-    ? null
-    : top === "PLUS"
-      ? t.lede
-      : top === "FREE"
-        ? t.freeLede
-        : null;
-  const showUpgradeHeading = top === "FREE" && iosStore && !neutralHero;
+    : top === "PROCESSING"
+      ? t.badgeProcessing
+      : t.badgeChecking;
   const checkingLabel = probeChecking ? t.checkingEntitlement : t.checkingStatus;
 
   const ownership = store.ownershipConflict;
@@ -573,17 +539,10 @@ export function MembershipPage({
       : channelNote
     : platformNote;
   const showAutoRenewStatus = managed || crossChannelReadOnly;
-  const footerNote = neutralHero
-    ? ""
-    : platform === "android"
-      ? top === "PROCESSING"
-        ? platformNote
-        : ""
-      : crossChannelReadOnly
-        ? ""
-        : top === "PLUS" && (status?.autoRenew !== true || !managed)
-          ? t.renewUnknownNote
-          : t.autoRenewNote;
+  const footerNote =
+    !neutralHero && platform === "android" && top === "PROCESSING"
+      ? platformNote
+      : "";
   const showFooter = top === "FREE" || top === "PLUS" || top === "PROCESSING";
 
   const planCards = PLAN_ORDER.map((id) => {
@@ -601,24 +560,24 @@ export function MembershipPage({
         disabled={!purchaseReady}
         onClick={() => setPlan(id)}
       >
-        <span>
-          <strong>
-            {planName(t, id)}
-            {id === "annual" ? (
-              <span className="plan-tag">{t.bestValue}</span>
-            ) : null}
-          </strong>
-          <span className="plan-sub">
-            {id === "annual" ? t.planAnnualSub : t.planQuarterlySub}
-          </span>
+        <span className="membership-plan-head">
+          <span className="membership-plan-radio" aria-hidden="true" />
+          <span className="plan-name">{planName(t, id)}</span>
+          {id === "annual" ? (
+            <span className="plan-tag">{t.bestValue}</span>
+          ) : null}
         </span>
         {displayPrice ? (
-          <span className="plan-price">
-            {id === "annual"
-              ? t.priceAnnual(displayPrice)
-              : t.priceQuarterly(displayPrice)}
+          <span className="membership-price-row">
+            <span className="membership-price">{displayPrice}</span>
+            <span className="membership-period">
+              {id === "annual" ? t.periodAnnual : t.periodQuarterly}
+            </span>
           </span>
         ) : null}
+        <span className="plan-sub">
+          {id === "annual" ? t.planAnnualSub : t.planQuarterlySub}
+        </span>
       </button>
     );
   });
@@ -641,49 +600,141 @@ export function MembershipPage({
         </div>
       ) : null}
 
-      <div className={`membership-card${top === "PLUS" ? " plus" : ""}`}>
-        <div className="membership-badge-row">
-          <span className={`membership-badge${badgeClass}`}>
-            {badgeText}
-          </span>
-          {heroStatus ? (
-            <span className={heroStatusClass}>{heroStatus}</span>
-          ) : null}
-        </div>
-        <h2 className="membership-title">{heroTitle}</h2>
-        {heroLede ? (
-          <p className="membership-lede">{heroLede}</p>
-        ) : null}
-        {top === "CHECKING" || top === "CHECK_FAILED" ? (
-          top === "CHECK_FAILED" || checkingRetry ? (
-            top === "CHECK_FAILED" ? (
-              <>
-                <p className="membership-checking" role="alert">
-                  {t.checkingFailed}
+      {neutralCard ? (
+        <div className="membership-card">
+          <div className="membership-badge-row">
+            <span className={`membership-badge${neutralBadgeClass}`}>
+              {neutralBadgeText}
+            </span>
+          </div>
+          <h2 className="membership-title">{t.statusTitle}</h2>
+          {top === "CHECKING" || top === "CHECK_FAILED" ? (
+            top === "CHECK_FAILED" || checkingRetry ? (
+              top === "CHECK_FAILED" ? (
+                <>
+                  <p className="membership-checking" role="alert">
+                    {t.checkingFailed}
+                  </p>
+                  <div className="membership-notice-actions">
+                    <button
+                      className="secondary"
+                      type="button"
+                      disabled={checkingRetry}
+                      onClick={() => void runRefresh()}
+                    >
+                      {checkingRetry ? t.checkingRetrying : t.checkingRetry}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p className="membership-checking" role="status">
+                  {checkingLabel}
                 </p>
-                <div className="membership-notice-actions">
-                  <button
-                    className="secondary"
-                    type="button"
-                    disabled={checkingRetry}
-                    onClick={() => void runRefresh()}
-                  >
-                    {checkingRetry ? t.checkingRetrying : t.checkingRetry}
-                  </button>
-                </div>
-              </>
+              )
             ) : (
               <p className="membership-checking" role="status">
                 {checkingLabel}
               </p>
             )
-          ) : (
-            <p className="membership-checking" role="status">
-              {checkingLabel}
+          ) : null}
+        </div>
+      ) : null}
+
+      {top === "FREE" && !neutralHero ? (
+        <div className="membership-status">
+          <div className="membership-status-row">
+            <span className="membership-badge">{t.badgeFree}</span>
+            <span className="membership-status-text">{t.freeStatus}</span>
+          </div>
+          {statusSubText ? (
+            <p className="membership-status-sub" role="status">
+              {statusSubText}
             </p>
-          )
-        ) : null}
-      </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {top === "PLUS" && status ? (
+        <section
+          className="membership-account-card"
+          aria-labelledby="membership-account-title"
+        >
+          <div className="membership-account-head">
+            <span className="membership-badge plus">{t.badgePlus}</span>
+            <span className="membership-account-status">{t.activeStatus}</span>
+            {showAutoRenewStatus && status.autoRenew === true ? (
+              <span className="membership-pill on">
+                <span className="dot" aria-hidden="true" />
+                {t.autoRenewing}
+              </span>
+            ) : showAutoRenewStatus && status.autoRenew === false ? (
+              <span className="membership-pill off">
+                <span className="dot" aria-hidden="true" />
+                {t.autoRenewOff}
+              </span>
+            ) : null}
+          </div>
+          <h2
+            className="membership-account-title"
+            id="membership-account-title"
+          >
+            {t.plusTitle}
+          </h2>
+          <p className="membership-benefit">{t.plusBenefit}</p>
+          <div className="membership-account-detail">
+            <span className="membership-plan-line">
+              {currentPlan === "annual"
+                ? t.currentPlanAnnual
+                : currentPlan === "quarterly"
+                  ? t.currentPlanQuarterly
+                  : t.currentPlanUnknown}
+            </span>
+            {currentPlan === null ? (
+              <p className="membership-note">
+                {crossChannelReadOnly
+                  ? channelNote
+                  : iosStore
+                    ? t.currentPlanUnknownNote
+                    : platformNote || t.desktopNote}
+              </p>
+            ) : null}
+            {fullUntil ? (
+              <span className="membership-until">
+                {t.memberUntil(fullUntil)}
+              </span>
+            ) : null}
+            <span className="membership-renew-line">
+              {showAutoRenewStatus && status.autoRenew === true ? (
+                <span className="membership-renew-note">
+                  {t.autoRenewOnLine}
+                </span>
+              ) : showAutoRenewStatus && status.autoRenew === false ? (
+                remaining ? (
+                  <span className="membership-renew-note warn">
+                    {remaining}
+                  </span>
+                ) : null
+              ) : (
+                <span className="membership-renew-note">
+                  {t.renewUnknownNote}
+                </span>
+              )}
+            </span>
+          </div>
+          {managed && !crossChannelReadOnly ? (
+            <div className="membership-actions">
+              <button
+                className="primary"
+                type="button"
+                disabled={!canPurchase}
+                onClick={(event) => openManage(event.currentTarget)}
+              >
+                {t.manageSubscription}
+              </button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {!neutralHero && errorText ? (
         <div className="membership-notice" role="alert">
@@ -706,16 +757,6 @@ export function MembershipPage({
       {!neutralHero && (top === "FREE" || top === "PLUS") && noticeText ? (
         <p className="membership-note" role="status">
           {noticeText}
-        </p>
-      ) : null}
-
-      {showUpgradeHeading ? (
-        <h3 className="membership-upgrade-heading">{t.upgradeHeading}</h3>
-      ) : null}
-
-      {!neutralHero && (top === "FREE" || top === "PLUS") ? (
-        <p className="membership-note">
-          {canPurchase ? t.addressBindingNotePurchasable : t.addressBindingNote}
         </p>
       ) : null}
 
@@ -918,33 +959,52 @@ export function MembershipPage({
         <>
           {mobileStore ? (
             iosStore ? (
-              <>
-              <div
-                className="plan-wrap"
-                role="radiogroup"
-                aria-label={t.planGroup}
-                onKeyDown={pickPlanFromKey}
+              <section
+                className="membership-upgrade"
+                aria-labelledby="membership-upgrade-title"
               >
-                {planCards}
-              </div>
-
-              <div className="membership-actions">
-                <button
-                  className="primary"
-                  type="button"
-                  disabled={!purchaseReady}
-                  onClick={() => void controller.purchase(plan)}
+                <h3
+                  className="membership-section-title"
+                  id="membership-upgrade-title"
                 >
-                  {price ? t.subscribeWithPrice(price) : t.subscribe}
-                </button>
-              </div>
-              {!canPurchase ? (
-                <p className="membership-note">{t.purchaseUnavailable}</p>
-              ) : null}
-              {platformNote ? (
-                <p className="membership-note">{platformNote}</p>
-              ) : null}
-              </>
+                  {t.upgradeHeading}
+                </h3>
+                <p className="membership-benefit">{t.plusBenefit}</p>
+                <div
+                  className="plan-wrap"
+                  role="radiogroup"
+                  aria-label={t.planGroup}
+                  onKeyDown={pickPlanFromKey}
+                >
+                  {planCards}
+                </div>
+
+                <div className="membership-actions">
+                  <button
+                    className="primary"
+                    type="button"
+                    disabled={!purchaseReady}
+                    onClick={() => void controller.purchase(plan)}
+                  >
+                    {price
+                      ? plan === "annual"
+                        ? t.subscribeAnnualWithPrice(price)
+                        : t.subscribeQuarterlyWithPrice(price)
+                      : t.subscribe}
+                  </button>
+                </div>
+                {!canPurchase ? (
+                  <p className="membership-note">{t.purchaseUnavailable}</p>
+                ) : null}
+                {platformNote ? (
+                  <p className="membership-note">{platformNote}</p>
+                ) : null}
+                <p className="membership-auto-renew">
+                  {t.autoRenewNoteTerm(
+                    plan === "annual" ? t.planAnnualTerm : t.planQuarterlyTerm,
+                  )}
+                </p>
+              </section>
             ) : (
               <p className="membership-note">{platformNote}</p>
             )
@@ -956,59 +1016,6 @@ export function MembershipPage({
 
       {top === "PLUS" && status ? (
         <>
-          <div className="membership-current-card">
-            <div className="membership-current-head">
-              <span className="membership-current-label">
-                {t.currentSubscription}
-              </span>
-              {showAutoRenewStatus && status.autoRenew === true ? (
-                <span className="membership-pill on">
-                  <span aria-hidden="true">●</span>
-                  {t.autoRenewing}
-                </span>
-              ) : showAutoRenewStatus && status.autoRenew === false ? (
-                <span className="membership-pill off">
-                  <span aria-hidden="true">●</span>
-                  {t.autoRenewOff}
-                </span>
-              ) : null}
-            </div>
-            <p className="membership-current-plan">
-              {currentPlan === "annual"
-                ? t.currentPlanAnnual
-                : currentPlan === "quarterly"
-                  ? t.currentPlanQuarterly
-                  : t.currentPlanUnknown}
-            </p>
-            {currentPlan === null ? (
-              <p className="membership-note">
-                {crossChannelReadOnly
-                  ? channelNote
-                  : iosStore
-                    ? t.currentPlanUnknownNote
-                    : platformNote || t.desktopNote}
-              </p>
-            ) : null}
-            {fullUntil ? (
-              <p className="membership-current-until">
-                {t.memberUntil(fullUntil)}
-              </p>
-            ) : null}
-            {remaining && showAutoRenewStatus ? (
-              <p className="membership-remaining">{remaining}</p>
-            ) : null}
-            {managed && !crossChannelReadOnly ? (
-              <button
-                className="secondary membership-manage-button"
-                type="button"
-                disabled={!canPurchase}
-                onClick={(event) => openManage(event.currentTarget)}
-              >
-                {t.manageSubscription}
-              </button>
-            ) : null}
-          </div>
-
           {!managed || crossChannelReadOnly ? null : operation ? (
             operation.phase === "AWAITING_APPROVAL" ? (
               <div className="membership-sync-card" role="status">
@@ -1046,8 +1053,8 @@ export function MembershipPage({
               </div>
             )
           ) : pendingTarget ? (
-            <div className="change-card">
-              <div className="change-card-head">
+            <div className="membership-change-card">
+              <div className="membership-change-head">
                 <strong>{t.planChangeRequested}</strong>
                 <span className="change-tag pending">{t.pendingLabel}</span>
               </div>
@@ -1066,29 +1073,64 @@ export function MembershipPage({
             !serverHasPending &&
             !operation &&
             !crossChannelReadOnly ? (
-            <div className="change-card">
-              <div className="change-card-head">
-                <strong>{t.changePlan}</strong>
-                <span className="change-tag">
-                  {otherPlan === "annual" ? t.toAnnual : t.toQuarterly}
-                </span>
-              </div>
-              <button
-                className="primary"
-                type="button"
-                disabled={
-                  !canPurchase || offline || !mobileStore || store.purchaseBlocked
-                }
-                onClick={() => void controller.purchase(otherPlan)}
+            <section
+              className="membership-change-card"
+              aria-labelledby="membership-change-title"
+            >
+              <h3
+                className="membership-section-title"
+                id="membership-change-title"
               >
-                {otherPlan === "annual"
-                  ? t.switchToAnnualWithPrice(planPrice(otherPlan) ?? "")
-                  : t.switchToQuarterlyWithPrice(
-                      planPrice(otherPlan) ?? "",
-                    )}
-              </button>
-              <p className="change-rules">{t.switchRules}</p>
-            </div>
+                {t.changePlan}
+              </h3>
+              <p className="membership-change-rule">
+                {otherPlan === "quarterly"
+                  ? t.switchRuleDowngrade
+                  : t.switchRuleUpgrade}
+              </p>
+              <div className="membership-actions">
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={
+                    !canPurchase || offline || !mobileStore || store.purchaseBlocked
+                  }
+                  onClick={() => void controller.purchase(otherPlan)}
+                >
+                  {t.switchToPlanWithPrice(
+                    planName(t, otherPlan),
+                    `${planPrice(otherPlan) ?? ""} ${
+                      otherPlan === "annual" ? t.periodAnnual : t.periodQuarterly
+                    }`,
+                  )}
+                </button>
+              </div>
+              <div className="membership-disclosure">
+                <button
+                  className="membership-disclosure-toggle"
+                  type="button"
+                  aria-expanded={rulesOpen}
+                  aria-controls="mp-switch-rules"
+                  onClick={() => setRulesOpen((open) => !open)}
+                >
+                  {t.switchRulesToggle}
+                  <svg
+                    className="ic chevron"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
+                <div
+                  className="membership-disclosure-panel"
+                  id="mp-switch-rules"
+                  hidden={!rulesOpen}
+                >
+                  {t.switchRules}
+                </div>
+              </div>
+            </section>
           ) : null}
 
           {plusNote ? (
@@ -1101,6 +1143,42 @@ export function MembershipPage({
         <div className="membership-footer">
           {footerNote ? (
             <p className="membership-note">{footerNote}</p>
+          ) : null}
+          {!neutralHero && (top === "FREE" || top === "PLUS") ? (
+            <>
+              <p className="membership-footnote">
+                {top === "PLUS"
+                  ? t.bindingNoteShortPlus
+                  : t.bindingNoteShortFree}
+              </p>
+              <div className="membership-disclosure">
+                <button
+                  className="membership-disclosure-toggle"
+                  type="button"
+                  aria-expanded={detailsOpen}
+                  aria-controls="mp-binding-details"
+                  onClick={() => setDetailsOpen((open) => !open)}
+                >
+                  {t.detailsToggle}
+                  <svg
+                    className="ic chevron"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
+                <div
+                  className="membership-disclosure-panel"
+                  id="mp-binding-details"
+                  hidden={!detailsOpen}
+                >
+                  {canPurchase
+                    ? t.addressBindingNotePurchasable
+                    : t.addressBindingNote}
+                </div>
+              </div>
+            </>
           ) : null}
           {onOpenDoc ? (
             <p className="membership-links">

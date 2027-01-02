@@ -1336,7 +1336,8 @@ test("the membership copy matches the high-fidelity table in both locales", () =
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(en.plusTitle, "Plus membership");
-  assert.equal(en.badgeFree, "FREE");
+  assert.equal(en.plusBenefit, "Send photos and voice messages. Receiving messages is always free.");
+  assert.equal(en.badgeFree, "Free plan");
   assert.equal(en.badgePlus, "PLUS");
   assert.equal(en.badgeProcessing, "PROCESSING");
   assert.equal(en.badgeChecking, "CHECKING");
@@ -1346,32 +1347,54 @@ test("the membership copy matches the high-fidelity table in both locales", () =
   assert.equal(en.planGroup, "Membership plan");
   assert.equal(en.planQuarterlyLabel, "Quarterly");
   assert.equal(en.planAnnualLabel, "Annual");
-  assert.equal(en.planQuarterlySub, "3 months · Auto-renews every 3 months");
-  assert.equal(en.planAnnualSub, "12 months · Auto-renews yearly");
+  assert.equal(en.planQuarterlySub, "Auto-renews every 3 months");
+  assert.equal(en.planAnnualSub, "Auto-renews every 12 months");
   assert.equal(en.bestValue, "Recommended");
-  assert.equal(en.priceQuarterly("US$105.99"), "US$105.99 / 3 months");
-  assert.equal(en.priceAnnual("US$359.99"), "US$359.99 / year");
-  assert.equal(en.memberUntil("2027-12-07 10:03"), "Member until 2027-12-07 10:03");
+  assert.equal(en.periodQuarterly, "/ 3 months");
+  assert.equal(en.periodAnnual, "/ year");
+  assert.equal(en.memberUntil("Jan 2, 2027, 11:38 AM"), "Valid until Jan 2, 2027, 11:38 AM");
   assert.equal(en.endsInDays(1), "1 day left");
   assert.equal(en.endsInDays(3), "3 days left");
   assert.equal(en.subscribe, "Subscribe");
-  assert.equal(en.subscribeWithPrice("US$105.99"), "Subscribe — US$105.99");
   assert.equal(
-    en.switchToAnnualWithPrice("US$359.99"),
-    "Switch to annual — US$359.99",
+    en.subscribeAnnualWithPrice("US$359.99"),
+    "Subscribe to Annual · US$359.99 / year",
   );
   assert.equal(
-    en.switchToQuarterlyWithPrice("US$105.99"),
-    "Switch to quarterly — US$105.99",
+    en.subscribeQuarterlyWithPrice("US$105.99"),
+    "Subscribe to Quarterly · US$105.99 / 3 months",
   );
+  assert.equal(
+    en.switchToPlanWithPrice("Quarterly", "US$105.99 / 3 months"),
+    "Switch to Quarterly · US$105.99 / 3 months",
+  );
+  assert.equal(
+    en.switchRuleDowngrade,
+    "Downgrades take effect at the end of the current period.",
+  );
+  assert.equal(
+    en.switchRuleUpgrade,
+    "Upgrades take effect immediately with proration.",
+  );
+  assert.equal(en.switchRulesToggle, "Change rules");
   assert.equal(
     en.switchRules,
-    "Per Apple subscription group rules: upgrades take effect immediately with proration; downgrades apply at the end of the current period. Immediate vs. end-of-period timing follows the ASC subscription group levels and App Store confirmation.",
+    "Upgrades take effect immediately with proration; downgrades apply at the end of the current period. The App Store confirmation page is final.",
   );
   assert.equal(
-    en.autoRenewNote,
-    "Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.",
+    en.autoRenewNoteTerm("12 months"),
+    "Auto-renews every 12 months. Cancel anytime in the App Store; access continues until the end of the current period.",
   );
+  assert.equal(en.autoRenewOnLine, "Renews automatically on expiry");
+  assert.equal(
+    en.bindingNoteShortFree,
+    "Membership is tied to this address. If you change addresses or delete your server account, it can’t be restored.",
+  );
+  assert.equal(
+    en.bindingNoteShortPlus,
+    "Your membership is tied to this address. If you change addresses or delete your server account, it can’t be restored. Manage your subscription in the App Store.",
+  );
+  assert.equal(en.detailsToggle, "Subscription details");
   assert.equal(
     en.renewUnknownNote,
     "Renewal and cancellation are managed by the App Store.",
@@ -1379,10 +1402,6 @@ test("the membership copy matches the high-fidelity table in both locales", () =
   assert.equal(
     en.offlineNote,
     "Offline — purchases and Restore need a connection.",
-  );
-  assert.equal(
-    en.lede,
-    "Send photos and voice messages. Receiving is always free. Membership follows this address.",
   );
   assert.equal(
     en.androidNote,
@@ -1459,17 +1478,21 @@ test("the membership copy matches the high-fidelity table in both locales", () =
   assert.equal(zh.checkingStatus, "正在检查会员状态…");
   assert.equal(zh.planQuarterlyLabel, "季度订阅");
   assert.equal(zh.planAnnualLabel, "年度订阅");
-  assert.equal(zh.planQuarterlySub, "3 个月 · 每 3 个月自动续订");
-  assert.equal(zh.planAnnualSub, "12 个月 · 每 12 个月自动续订");
-  assert.equal(zh.priceAnnual("¥198"), "¥198 / 年");
-  assert.equal(zh.subscribeWithPrice("¥198"), "订阅 — ¥198");
+  assert.equal(zh.planQuarterlySub, "每 3 个月自动续订");
+  assert.equal(zh.planAnnualSub, "每 12 个月自动续订");
+  assert.equal(zh.periodAnnual, "/ 年");
+  assert.equal(zh.periodQuarterly, "/ 3 个月");
   assert.equal(
-    zh.switchToQuarterlyWithPrice("US$105.99"),
-    "切换到季度订阅 — US$105.99",
+    zh.subscribeQuarterlyWithPrice("US$105.99"),
+    "订阅季度方案 · US$105.99 / 3 个月",
   );
   assert.equal(
-    zh.autoRenewNote,
-    "除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。",
+    zh.switchToPlanWithPrice("季度订阅", "US$105.99 / 3 个月"),
+    "切换到季度订阅 · US$105.99 / 3 个月",
+  );
+  assert.equal(
+    zh.autoRenewNoteTerm("3 个月"),
+    "每 3 个月自动续订，可随时在 App Store 取消；取消后当前周期结束前仍可使用。",
   );
   assert.equal(zh.manageSubscription, "管理订阅");
   assert.equal(zh.paywallTitle, "需要 Plus 会员");
@@ -1509,7 +1532,8 @@ test("the membership page starts on the annual plan with two radio cards", () =>
   assert.match(page, /!store\.purchaseBlocked/);
   assert.match(page, /!selectedProductMissing/);
   assert.match(page, /t\.bestValue/);
-  assert.match(page, /t\.subscribeWithPrice\(price\)/);
+  assert.match(page, /t\.subscribeAnnualWithPrice\(price\)/);
+  assert.match(page, /t\.subscribeQuarterlyWithPrice\(price\)/);
   assert.match(page, /t\.subscribe\b/);
   assert.match(page, /controller\.purchase\(plan\)/);
   assert.doesNotMatch(page, /\$90|¥\d|\$300/, "the page never hardcodes a price");
@@ -1532,7 +1556,7 @@ test("the membership page shows checking, processing, current plan and platform 
   assert.match(page, /t\.manageProduct/);
   assert.match(page, /t\.manageNote/);
   assert.match(page, /t\.manageNoteAutoRenewOff/);
-  assert.match(page, /const fullUntil = until > 0 \? formatMembershipDateWithZone\(until, t\) : "";/);
+  assert.match(page, /const fullUntil = until > 0 \? formatMembershipDateLocal\(until, t\) : "";/);
   assert.match(page, /t\.memberUntil\(fullUntil\)/);
   assert.match(page, /t\.manageClose/);
   assert.match(page, /formatMembershipRemaining\(until - now, t\)/);
@@ -1543,14 +1567,14 @@ test("the membership page shows checking, processing, current plan and platform 
   );
   assert.doesNotMatch(manage, /planAnnualLabel|planQuarterlyLabel/);
   assert.match(page, /t\.desktopNote/);
-  assert.match(page, /t\.autoRenewNote/);
+  assert.match(page, /t\.autoRenewNoteTerm/);
   assert.match(page, /t\.renewUnknownNote/);
   assert.match(page, /t\.processingValue/);
   assert.match(page, /role="alert"/);
   assert.match(page, /store\.notice === "membershipEnded"/);
 });
 
-test("membership styles keep warn tokens for values and 44/48 doc link targets", () => {
+test("membership styles use accent for active states and keep 44/48 doc link targets", () => {
   const css = readFileSync(
     new URL("../src/membership.css", import.meta.url),
     "utf8",
@@ -1571,27 +1595,26 @@ test("membership styles keep warn tokens for values and 44/48 doc link targets",
   );
   assert.match(
     css,
-    /\.membership-card\.plus\s*\{\s*border-color:\s*var\(--warn-ink\);\s*background:\s*var\(--warn-dim\);/,
-    "the Plus card takes the warn border and tint",
+    /\.membership-account-card\s*\{[^}]*border:\s*1px solid var\(--accent-border-strong\);[^}]*background:\s*var\(--accent-dim\);/,
+    "the merged Plus card takes the accent border and tint",
   );
   assert.match(
     css,
-    /\.membership-badge\.plus\s*\{[^}]*color:\s*var\(--warn-ink\);/,
-    "the PLUS badge uses warn ink",
+    /\.membership-badge\.plus\s*\{[^}]*color:\s*var\(--accent-ink\);/,
+    "the PLUS badge uses accent ink",
   );
   assert.match(
     css,
-    /\.plan-card\.selected\s*\{\s*border-color:\s*var\(--warn-ink\);/,
-    "the selected plan takes the warn border",
+    /\.plan-card\.selected\s*\{[^}]*border-color:\s*var\(--accent-ink\);/,
+    "the selected plan takes the accent border",
   );
-  assert.match(css, /\.change-card\s*\{/);
+  assert.match(css, /\.membership-change-card\s*\{/);
   assert.match(
     css,
-    /\.change-hint\s*\{\s*margin:\s*0;\s*font-size:\s*12px;\s*line-height:\s*1\.5;\s*font-weight:\s*500;\s*color:\s*var\(--text-muted\);\s*\}/,
+    /\.change-hint\s*\{\s*margin:\s*0;\s*font-size:\s*12px;\s*line-height:\s*1\.5;\s*color:\s*var\(--text-muted\);\s*\}/,
     "the pending hint uses the muted 12px inline hint style",
   );
-  assert.doesNotMatch(css, /\.change-card\s*>\s*button/);
-  assert.match(css, /\.membership-current-card\s*\{/);
+  assert.doesNotMatch(css, /\.membership-change-card\s*>\s*button/);
   assert.match(css, /\.membership-sync-card\s*\{/);
   assert.match(
     css,
@@ -1613,11 +1636,15 @@ test("the membership footer renders the footer note and doc links", () => {
   );
   assert.match(page, /const footerNote =/);
   assert.match(page, /t\.renewUnknownNote/);
-  assert.match(page, /t\.autoRenewNote/);
+  assert.match(page, /t\.autoRenewNoteTerm/);
   const footerAt = page.indexOf('<div className="membership-footer">');
   assert.ok(footerAt > 0, "membership footer exists");
   const footer = page.slice(footerAt);
   assert.match(footer, /\{footerNote\}/);
+  assert.match(footer, /t\.bindingNoteShortFree/);
+  assert.match(footer, /t\.bindingNoteShortPlus/);
+  assert.match(footer, /t\.detailsToggle/);
+  assert.match(footer, /t\.addressBindingNotePurchasable/);
   assert.match(footer, /\{onOpenDoc \? \(/);
   assert.match(footer, /onOpenDoc\("terms"\)/);
   assert.match(footer, /onOpenDoc\("privacy"\)/);
@@ -1671,7 +1698,7 @@ test("S6 paywall navigation CTAs are primary and not purchase buttons", () => {
   );
   assert.doesNotMatch(
     paywallSource,
-    /t\.subscribeWithPrice|t\.subscribe\b|t\.paywallRestore|buyWithPrice|addWithPrice|paywallPrice|membership-price/,
+    /t\.subscribeAnnualWithPrice|t\.subscribeQuarterlyWithPrice|t\.subscribe\b|t\.paywallRestore|buyWithPrice|addWithPrice|paywallPrice|membership-price/,
   );
 });
 
@@ -1870,7 +1897,7 @@ test("the paywall cuts over to navigation and keeps touch targets at 44/48", () 
   );
   assert.match(
     membershipCss,
-    /\.membership-paywall \.dialog-actions > button,\s*\.membership-manage \.dialog-actions > button \{\s*min-height: 44px;\s*width: 100%;\s*\}/,
+    /\.membership-paywall \.dialog-actions > button,\s*\.membership-manage \.dialog-actions > button \{\s*min-height: 48px;\s*width: 100%;/,
   );
   assert.match(
     membershipCss,
@@ -2190,8 +2217,14 @@ test("own conflict copy (v3.4 §2.7) is complete in both locales with curly apos
   assert.equal(zh.probeFailedTitle, "暂时无法确认订阅状态");
   assert.equal(en.probeFailedRetry, "Try again");
   assert.equal(zh.probeFailedRetry, "重试");
-  assert.equal(en.expiredOwnNote("2027-01-01 10:00"), "Your membership ended on 2027-01-01 10:00. You can subscribe again.");
-  assert.equal(zh.expiredOwnNote("2027-01-01 10:00"), "会员已于 2027-01-01 10:00 到期，可重新订阅。");
+  assert.equal(
+    en.expiredOwnNote("Jan 1, 2027, 7:19 AM"),
+    "Plus ended on Jan 1, 2027, 7:19 AM. You can subscribe again.",
+  );
+  assert.equal(
+    zh.expiredOwnNote("2027年1月1日 07:19"),
+    "Plus 已于 2027年1月1日 07:19 到期，可重新订阅。",
+  );
   // Rewritten legacy strings: no more "cancel then resubscribe" guidance.
   assert.equal(
     en.restoreNone,

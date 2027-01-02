@@ -11,11 +11,9 @@ export interface MembershipStrings {
   locale: Locale;
   pageTitle: string;
   freeStatus: string;
-  freeTitle: string;
-  freeLede: string;
   statusTitle: string;
   plusTitle: string;
-  lede: string;
+  plusBenefit: string;
   badgeFree: string;
   badgePlus: string;
   badgeProcessing: string;
@@ -34,8 +32,8 @@ export interface MembershipStrings {
   planAnnualSub: string;
   planAnnualTerm: string;
   bestValue: string;
-  priceQuarterly: (price: string) => string;
-  priceAnnual: (price: string) => string;
+  periodQuarterly: string;
+  periodAnnual: string;
   memberUntil: (date: string) => string;
   relativeDays: (days: number) => string;
   relativeOneDay: string;
@@ -47,19 +45,21 @@ export interface MembershipStrings {
   endingSoon: (days: number) => string;
   autoRenewing: string;
   autoRenewOff: string;
+  autoRenewOnLine: string;
   activeStatus: string;
   renewUnknownNote: string;
   subscribe: string;
-  subscribeWithPrice: (price: string) => string;
+  subscribeAnnualWithPrice: (price: string) => string;
+  subscribeQuarterlyWithPrice: (price: string) => string;
   switchTo: (label: string) => string;
   switchWithPrice: (label: string, price: string) => string;
   changePlan: string;
-  toAnnual: string;
-  toQuarterly: string;
   switchToAnnual: string;
   switchToQuarterly: string;
-  switchToAnnualWithPrice: (price: string) => string;
-  switchToQuarterlyWithPrice: (price: string) => string;
+  switchToPlanWithPrice: (label: string, priceWithPeriod: string) => string;
+  switchRuleDowngrade: string;
+  switchRuleUpgrade: string;
+  switchRulesToggle: string;
   switchRules: string;
   planChangeRequested: string;
   pendingLabel: string;
@@ -96,12 +96,14 @@ export interface MembershipStrings {
   switchingConfirmQuarterly: string;
   switchingConfirmSub: string;
   welcomeBanner: string;
-  currentSubscription: string;
   currentPlanAnnual: string;
   currentPlanQuarterly: string;
   currentPlanUnknown: string;
   currentPlanUnknownNote: string;
-  autoRenewNote: string;
+  autoRenewNoteTerm: (term: string) => string;
+  bindingNoteShortFree: string;
+  bindingNoteShortPlus: string;
+  detailsToggle: string;
   offlineNote: string;
   retryPurchase: string;
   dismiss: string;
@@ -183,13 +185,11 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     locale: "en",
     pageTitle: "Membership",
     freeStatus: "Not subscribed to Plus",
-    freeTitle: "Free plan",
-    freeLede:
-      "Receiving messages is always free. Subscribe to Plus to send photos and voice messages.",
     statusTitle: "Membership status",
     plusTitle: "Plus membership",
-    lede: "Send photos and voice messages. Receiving is always free. Membership follows this address.",
-    badgeFree: "FREE",
+    plusBenefit:
+      "Send photos and voice messages. Receiving messages is always free.",
+    badgeFree: "Free plan",
     badgePlus: "PLUS",
     badgeProcessing: "PROCESSING",
     badgeChecking: "CHECKING",
@@ -202,15 +202,15 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     processingValue: "Processing…",
     planGroup: "Membership plan",
     planQuarterlyLabel: "Quarterly",
-    planQuarterlySub: "3 months · Auto-renews every 3 months",
+    planQuarterlySub: "Auto-renews every 3 months",
     planQuarterlyTerm: "3 months",
     planAnnualLabel: "Annual",
-    planAnnualSub: "12 months · Auto-renews yearly",
+    planAnnualSub: "Auto-renews every 12 months",
     planAnnualTerm: "12 months",
     bestValue: "Recommended",
-    priceQuarterly: (price) => `${price} / 3 months`,
-    priceAnnual: (price) => `${price} / year`,
-    memberUntil: (date) => `Member until ${date}`,
+    periodQuarterly: "/ 3 months",
+    periodAnnual: "/ year",
+    memberUntil: (date) => `Valid until ${date}`,
     relativeDays: (days) => `${days} days left`,
     relativeOneDay: "1 day left",
     relativeOneDayHours: (hours) => `1 day ${hours} hr left`,
@@ -223,22 +223,29 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
       `Your membership ends in ${days} ${days === 1 ? "day" : "days"}. Manage your plan below.`,
     autoRenewing: "Auto-renewing",
     autoRenewOff: "Auto-renew off",
+    autoRenewOnLine: "Renews automatically on expiry",
     activeStatus: "Membership active",
     renewUnknownNote:
       "Renewal and cancellation are managed by the App Store.",
     subscribe: "Subscribe",
-    subscribeWithPrice: (price) => `Subscribe — ${price}`,
+    subscribeAnnualWithPrice: (price) =>
+      `Subscribe to Annual · ${price} / year`,
+    subscribeQuarterlyWithPrice: (price) =>
+      `Subscribe to Quarterly · ${price} / 3 months`,
     switchTo: (label) => `Switch to ${label}`,
     switchWithPrice: (label, price) => `Switch to ${label} — ${price}`,
     changePlan: "Change plan",
-    toAnnual: "To Annual",
-    toQuarterly: "To Quarterly",
     switchToAnnual: "Switch to annual",
     switchToQuarterly: "Switch to quarterly",
-    switchToAnnualWithPrice: (price) => `Switch to annual — ${price}`,
-    switchToQuarterlyWithPrice: (price) => `Switch to quarterly — ${price}`,
+    switchToPlanWithPrice: (label, priceWithPeriod) =>
+      `Switch to ${label} · ${priceWithPeriod}`,
+    switchRuleDowngrade:
+      "Downgrades take effect at the end of the current period.",
+    switchRuleUpgrade:
+      "Upgrades take effect immediately with proration.",
+    switchRulesToggle: "Change rules",
     switchRules:
-      "Per Apple subscription group rules: upgrades take effect immediately with proration; downgrades apply at the end of the current period. Immediate vs. end-of-period timing follows the ASC subscription group levels and App Store confirmation.",
+      "Upgrades take effect immediately with proration; downgrades apply at the end of the current period. The App Store confirmation page is final.",
     planChangeRequested: "Plan change requested",
     pendingLabel: "Pending",
     pendingPlanChangeHint:
@@ -282,13 +289,17 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     switchingConfirmSub:
       "The App Store confirmed the plan change. Your membership updates automatically — no need to act again.",
     welcomeBanner: "Welcome to Keel Plus",
-    currentSubscription: "Current subscription",
     currentPlanAnnual: "Annual · 12 months",
     currentPlanQuarterly: "Quarterly · 3 months",
     currentPlanUnknown: "Keel Plus",
     currentPlanUnknownNote: "Manage your current plan in the App Store.",
-    autoRenewNote:
-      "Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.",
+    autoRenewNoteTerm: (term) =>
+      `Auto-renews every ${term}. Cancel anytime in the App Store; access continues until the end of the current period.`,
+    bindingNoteShortFree:
+      "Membership is tied to this address. If you change addresses or delete your server account, it can’t be restored.",
+    bindingNoteShortPlus:
+      "Your membership is tied to this address. If you change addresses or delete your server account, it can’t be restored. Manage your subscription in the App Store.",
+    detailsToggle: "Subscription details",
     offlineNote: "Offline — purchases and Restore need a connection.",
     retryPurchase: "Retry purchase",
     dismiss: "Dismiss",
@@ -387,7 +398,7 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
       "We couldn’t check your subscription status right now. You can’t subscribe or restore purchases until your subscription status is confirmed. Try again, or manage your subscription in the App Store.",
     probeFailedRetry: "Try again",
     expiredOwnNote: (date) =>
-      `Your membership ended on ${date}. You can subscribe again.`,
+      `Plus ended on ${date}. You can subscribe again.`,
     addressBindingNotePurchasable:
       "Subscription benefits are bound to the current address. After deleting your server account or changing addresses, the original subscription can’t be restored or used here. Manage it in the App Store; if it still belongs to another Keel account, subscribing again won’t move it here. If the original Keel account was deleted, check the subscription status again before subscribing.",
   },
@@ -395,12 +406,10 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     locale: "zh-Hans",
     pageTitle: "会员",
     freeStatus: "尚未订阅 Plus",
-    freeTitle: "免费版",
-    freeLede: "接收消息永远免费。订阅 Plus 后可发送图片和语音消息。",
     statusTitle: "会员状态",
     plusTitle: "Plus 会员",
-    lede: "可发送图片与语音消息。接收永远免费。会员跟随此地址。",
-    badgeFree: "FREE",
+    plusBenefit: "发送图片和语音消息。接收消息永远免费。",
+    badgeFree: "免费版",
     badgePlus: "PLUS",
     badgeProcessing: "PROCESSING",
     badgeChecking: "CHECKING",
@@ -412,15 +421,15 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     processingValue: "处理中…",
     planGroup: "会员方案",
     planQuarterlyLabel: "季度订阅",
-    planQuarterlySub: "3 个月 · 每 3 个月自动续订",
+    planQuarterlySub: "每 3 个月自动续订",
     planQuarterlyTerm: "3 个月",
     planAnnualLabel: "年度订阅",
-    planAnnualSub: "12 个月 · 每 12 个月自动续订",
+    planAnnualSub: "每 12 个月自动续订",
     planAnnualTerm: "12 个月",
     bestValue: "推荐",
-    priceQuarterly: (price) => `${price} / 3 个月`,
-    priceAnnual: (price) => `${price} / 年`,
-    memberUntil: (date) => `会员有效期至 ${date}`,
+    periodQuarterly: "/ 3 个月",
+    periodAnnual: "/ 年",
+    memberUntil: (date) => `有效期至 ${date}`,
     relativeDays: (days) => `还剩 ${days} 天`,
     relativeOneDay: "还剩 1 天",
     relativeOneDayHours: (hours) => `还剩 1 天 ${hours} 小时`,
@@ -432,21 +441,25 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     endingSoon: (days) => `会员将在 ${days} 天后到期，请在下方管理方案。`,
     autoRenewing: "自动续订中",
     autoRenewOff: "已取消自动续订",
+    autoRenewOnLine: "到期后自动续订",
     activeStatus: "会员已生效",
     renewUnknownNote: "续订与取消由 App Store 管理。",
     subscribe: "订阅",
-    subscribeWithPrice: (price) => `订阅 — ${price}`,
+    subscribeAnnualWithPrice: (price) => `订阅年度方案 · ${price} / 年`,
+    subscribeQuarterlyWithPrice: (price) =>
+      `订阅季度方案 · ${price} / 3 个月`,
     switchTo: (label) => `切换到 ${label}`,
     switchWithPrice: (label, price) => `切换到 ${label} — ${price}`,
     changePlan: "变更方案",
-    toAnnual: "切换到年度",
-    toQuarterly: "切换到季度",
     switchToAnnual: "切换到年度订阅",
     switchToQuarterly: "切换到季度订阅",
-    switchToAnnualWithPrice: (price) => `切换到年度订阅 — ${price}`,
-    switchToQuarterlyWithPrice: (price) => `切换到季度订阅 — ${price}`,
+    switchToPlanWithPrice: (label, priceWithPeriod) =>
+      `切换到${label} · ${priceWithPeriod}`,
+    switchRuleDowngrade: "降级将在当前周期结束后生效。",
+    switchRuleUpgrade: "升级即时生效并按比例结算。",
+    switchRulesToggle: "变更规则",
     switchRules:
-      "按 Apple 订阅组规则：升级即时生效并按比例结算；降级在当前周期结束后生效；立即或到期后生效以 ASC 订阅组等级与 App Store 确认页为准。",
+      "升级即时生效并按比例结算；降级在当前周期结束后生效。最终以 App Store 确认页为准。",
     planChangeRequested: "已请求变更方案",
     pendingLabel: "待生效",
     pendingPlanChangeHint: "无需再次操作，到期后自动生效。",
@@ -488,13 +501,17 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     switchingConfirmSub:
       "App Store 已确认方案变更，会员权益将自动更新，无需重复操作。",
     welcomeBanner: "欢迎成为 Keel 会员",
-    currentSubscription: "当前订阅",
     currentPlanAnnual: "年度订阅 · 12 个月",
     currentPlanQuarterly: "季度订阅 · 3 个月",
     currentPlanUnknown: "Keel Plus",
     currentPlanUnknownNote: "当前方案请在 App Store 中管理。",
-    autoRenewNote:
-      "除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。",
+    autoRenewNoteTerm: (term) =>
+      `每 ${term}自动续订，可随时在 App Store 取消；取消后当前周期结束前仍可使用。`,
+    bindingNoteShortFree:
+      "订阅权益绑定当前地址；更换地址或删除服务端账号后无法恢复。",
+    bindingNoteShortPlus:
+      "会员绑定当前地址；更换地址或删除服务端账号后无法恢复。管理订阅请在 App Store 操作。",
+    detailsToggle: "订阅说明",
     offlineNote: "离线：购买与恢复需要联网。",
     retryPurchase: "重试购买",
     dismiss: "关闭",
@@ -582,7 +599,7 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     probeFailedBody:
       "暂时无法确认订阅状态，确认前无法订阅或恢复购买。请重试；也可以在 App Store 中管理订阅。",
     probeFailedRetry: "重试",
-    expiredOwnNote: (date) => `会员已于 ${date} 到期，可重新订阅。`,
+    expiredOwnNote: (date) => `Plus 已于 ${date} 到期，可重新订阅。`,
     addressBindingNotePurchasable:
       "订阅权益绑定当前地址；删除服务端账号或更换地址后，原订阅无法在当前地址恢复或使用。可在 App Store 管理订阅；若订阅仍属于另一个 Keel 账号，重新订阅不会迁移到这里。如原 Keel 账号已删除，请重新检查订阅状态后再订阅。",
   },
@@ -685,111 +702,66 @@ export function membershipErrorStrings(
   }
 }
 
-function resolvedTimeZone(timeZone?: string): string {
-  if (timeZone && timeZone.length > 0) {
-    return timeZone;
-  }
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
-function zoneOffsetMinutes(untilMs: number, timeZone: string): number {
-  try {
-    const formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      timeZoneName: "longOffset",
-    });
-    const zoneName =
-      formatter
-        .formatToParts(new Date(untilMs))
-        .find((part) => part.type === "timeZoneName")?.value ?? "GMT";
-    const match = /GMT([+-])(\d{1,2})(?::(\d{2}))?/.exec(zoneName);
-    if (!match) {
-      return 0;
+function resolvedTimeZone(timeZone?: string): string | undefined {
+  if (typeof timeZone === "string" && timeZone.length > 0) {
+    try {
+      // Validate the IANA zone; an invalid zone falls back to device local.
+      new Intl.DateTimeFormat("en-US", { timeZone });
+      return timeZone;
+    } catch {
+      // fall through to the device local zone
     }
-    const sign = match[1] === "-" ? -1 : 1;
-    return sign * (Number(match[2]) * 60 + Number(match[3] ?? "0"));
-  } catch {
-    return 0;
   }
-}
-
-/** Formats a UTC offset in minutes as `UTC+8`, `UTC+5:30`, `UTC-5`. */
-export function formatMembershipUtcOffset(offsetMinutes: number): string {
-  const sign = offsetMinutes < 0 ? "-" : "+";
-  const absolute = Math.abs(offsetMinutes);
-  const hours = Math.floor(absolute / 60);
-  const minutes = absolute % 60;
-  return minutes === 0
-    ? `UTC${sign}${hours}`
-    : `UTC${sign}${hours}:${String(minutes).padStart(2, "0")}`;
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface MembershipDateFormatOptions {
-  /** IANA time zone; defaults to the device local zone. */
-  timeZone?: string;
-  /** Include the `(UTC+8)` / `（UTC+8）` annotation. */
-  withZone?: boolean;
-  /** Controls only the zone parentheses; digits stay locale-independent. */
+  /** Locale tag; normalized through resolveLocale. */
   locale?: string | null;
+  /** Optional IANA time zone; defaults to the device local zone. */
+  timeZone?: string;
 }
 
 /**
- * Shared membership date/time helper: local `YYYY-MM-DD HH:mm`, optionally
- * with the timezone annotation. All membership surfaces call this helper.
+ * Shared membership date/time helper: locale-aware medium date + short time
+ * (e.g. `2027年1月2日 11:38` / `Jan 2, 2027, 11:38 AM`). All membership
+ * surfaces call this helper; no UTC offset or ISO timestamp is appended.
  */
 export function formatMembershipDateTime(
   untilMs: number,
   options: MembershipDateFormatOptions = {},
 ): string {
-  const timeZone = resolvedTimeZone(options.timeZone);
-  const date = new Date(untilMs);
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  const part = (type: Intl.DateTimeFormatPartTypes): string =>
-    parts.find((entry) => entry.type === type)?.value ?? "";
-  let hour = part("hour");
-  if (hour === "24") {
-    hour = "00";
+  if (!Number.isFinite(untilMs) || untilMs <= 0) {
+    return "";
   }
-  const base = `${part("year")}-${part("month")}-${part("day")} ${hour}:${part("minute")}`;
-  if (!options.withZone) {
-    return base;
-  }
-  const zone = formatMembershipUtcOffset(zoneOffsetMinutes(untilMs, timeZone));
-  const zh = resolveLocale(options.locale) === "zh-Hans";
-  return zh ? `${base}（${zone}）` : `${base} (${zone})`;
+  const zone = resolvedTimeZone(options.timeZone);
+  return new Intl.DateTimeFormat(resolveLocale(options.locale), {
+    dateStyle: "medium",
+    timeStyle: "short",
+    ...(zone ? { timeZone: zone } : {}),
+  }).format(new Date(untilMs));
 }
 
-/** Backwards-compatible no-zone date+time helper for root/account rows. */
+/** Page/dialog/paywall date+time with the strings' locale. */
+export function formatMembershipDateLocal(
+  untilMs: number,
+  t: Pick<MembershipStrings, "locale">,
+  timeZone?: string,
+): string {
+  return formatMembershipDateTime(untilMs, { locale: t.locale, timeZone });
+}
+
+/** Root/account row date+time helper with an explicit locale. */
 export function formatMembershipDate(
   untilMs: number,
+  locale: string,
   timeZone?: string,
 ): string {
-  return formatMembershipDateTime(untilMs, { timeZone });
-}
-
-/** Formats the page/manage-dialog date with the localized timezone suffix. */
-export function formatMembershipDateWithZone(
-  untilMs: number,
-  t: MembershipStrings,
-  timeZone?: string,
-): string {
-  return formatMembershipDateTime(untilMs, {
-    timeZone,
-    withZone: true,
-    locale: t.locale,
-  });
+  return formatMembershipDateTime(untilMs, { locale, timeZone });
 }
 
 /**

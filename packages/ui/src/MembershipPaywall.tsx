@@ -6,7 +6,7 @@ import { useMembership, useMembershipController } from "./CoreProvider.tsx";
 import { useDialogFocus } from "./dialogFocus.ts";
 import "./membership.css";
 import {
-  formatMembershipDateWithZone,
+  formatMembershipDateLocal,
   membershipPlatformNote,
   type MembershipStrings,
 } from "./membershipI18n.ts";
@@ -113,7 +113,7 @@ export function MembershipPaywall({
   const platformNote = membershipPlatformNote(platform, t);
   const fullUntil =
     snapshot?.status.until && snapshot.status.until > 0
-      ? formatMembershipDateWithZone(snapshot.status.until, t)
+      ? formatMembershipDateLocal(snapshot.status.until, t)
       : "";
 
   useEffect(() => {

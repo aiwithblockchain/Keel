@@ -611,7 +611,10 @@ export function SettingsScreen({
   const membershipDateValue =
     membershipSnapshot && membershipSnapshot.status.until > 0
       ? membershipT.memberUntil(
-          formatMembershipDate(membershipSnapshot.status.until),
+          formatMembershipDate(
+            membershipSnapshot.status.until,
+            membershipT.locale,
+          ),
         )
       : membershipActive && membershipDaysLeft > 0 && membershipDaysLeft <= 7
         ? membershipT.endsInDays(membershipDaysLeft)
@@ -625,7 +628,10 @@ export function SettingsScreen({
         : t.settings.account.free;
   const membershipUntilLabel =
     membershipSnapshot && membershipSnapshot.status.until > 0
-      ? formatMembershipDate(membershipSnapshot.status.until)
+      ? formatMembershipDate(
+          membershipSnapshot.status.until,
+          membershipT.locale,
+        )
       : undefined;
   const membershipProducts = membershipProductsView(
     membershipController.products,

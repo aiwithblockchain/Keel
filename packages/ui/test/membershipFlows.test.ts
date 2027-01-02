@@ -41,7 +41,8 @@ import {
   membershipErrorStrings,
   membershipNoticeText,
   formatMembershipDate,
-  formatMembershipDateWithZone,
+  formatMembershipDateLocal,
+  formatMembershipDateTime,
   formatMembershipRemaining,
 } from "../src/membershipI18n.ts";
 import {
@@ -1419,8 +1420,8 @@ test("legacy pendingPlanChange storage is cleared, address-scoped and never bloc
 test("pending plan change copy and hint cover both directions in en and zh", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
-  const dateEn = formatMembershipDateWithZone(now, en, "Asia/Shanghai");
-  const dateZh = formatMembershipDateWithZone(now, zh, "Asia/Shanghai");
+  const dateEn = formatMembershipDateLocal(now, en, "Asia/Shanghai");
+  const dateZh = formatMembershipDateLocal(now, zh, "Asia/Shanghai");
   assert.equal(
     en.pendingPlanChangeHint,
     "No further action needed — applies automatically when the current term ends.",
@@ -1457,41 +1458,50 @@ test("pending plan change copy and hint cover both directions in en and zh", () 
   );
 });
 
-test("membership date/time and relative duration follow hifi fixtures and carry rules", () => {
+test("membership date/time and relative duration follow localized formats and carry rules", () => {
   const until = Date.parse("2026-12-20T11:03:05Z");
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(
-    formatMembershipDateWithZone(until, zh, "Asia/Shanghai"),
-    "2026-12-20 19:03（UTC+8）",
+    formatMembershipDateLocal(until, zh, "Asia/Shanghai"),
+    "2026年12月20日 19:03",
   );
   assert.equal(
-    formatMembershipDateWithZone(until, en, "Asia/Shanghai"),
-    "2026-12-20 19:03 (UTC+8)",
+    formatMembershipDateLocal(until, en, "Asia/Shanghai"),
+    "Dec 20, 2026, 7:03 PM",
   );
   assert.equal(
-    formatMembershipDateWithZone(until, en, "UTC"),
-    "2026-12-20 11:03 (UTC+0)",
+    formatMembershipDateLocal(until, en, "UTC"),
+    "Dec 20, 2026, 11:03 AM",
   );
   assert.equal(
-    formatMembershipDateWithZone(until, en, "Asia/Kolkata"),
-    "2026-12-20 16:33 (UTC+5:30)",
+    formatMembershipDateLocal(until, en, "Asia/Kolkata"),
+    "Dec 20, 2026, 4:33 PM",
   );
   // DST: New York is UTC-5 in December and UTC-4 in July.
   assert.equal(
-    formatMembershipDateWithZone(until, en, "America/New_York"),
-    "2026-12-20 06:03 (UTC-5)",
+    formatMembershipDateLocal(until, en, "America/New_York"),
+    "Dec 20, 2026, 6:03 AM",
   );
   const summer = Date.parse("2026-07-20T11:03:05Z");
   assert.equal(
-    formatMembershipDateWithZone(summer, en, "America/New_York"),
-    "2026-07-20 07:03 (UTC-4)",
+    formatMembershipDateLocal(summer, en, "America/New_York"),
+    "Jul 20, 2026, 7:03 AM",
   );
-  // Root/account rows omit the timezone annotation but keep date + time.
+  // Root/account rows use the same localized format with an explicit locale.
   assert.equal(
-    formatMembershipDate(until, "Asia/Shanghai"),
-    "2026-12-20 19:03",
+    formatMembershipDate(until, "en", "Asia/Shanghai"),
+    "Dec 20, 2026, 7:03 PM",
   );
+  // Invalid/missing time zones fall back to the device local zone; non-positive
+  // or non-finite inputs format as an empty string.
+  assert.equal(
+    formatMembershipDateTime(until, { locale: "en", timeZone: "Invalid/Zone" }),
+    formatMembershipDateTime(until, { locale: "en" }),
+  );
+  assert.equal(formatMembershipDateTime(0, { locale: "en" }), "");
+  assert.equal(formatMembershipDateTime(-1, { locale: "zh-Hans" }), "");
+  assert.equal(formatMembershipDateTime(Number.NaN, { locale: "en" }), "");
 
   assert.equal(formatMembershipRemaining(0, en), "");
   assert.equal(formatMembershipRemaining(-1, en), "");

@@ -1,0 +1,980 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-fs="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 会员页重设计 Hi-Fi（2027-01-02）</title>
+<style>
+  /* Tokens mirror packages/ui/src/styles.css (dark :root + light overrides). */
+  :root, [data-theme="dark"] {
+    --bg: #0b1220;
+    --page-bg: #070c16;
+    --bar-bg: #0b1220;
+    --device-shell: #1b2535;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --border-control: var(--line-strong);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --accent-border-strong: rgba(94, 234, 212, 0.42);
+    --focus-ring: #5eead4;
+    --warn-ink: #e8b86d;
+    --warn-dim: rgba(232, 184, 109, 0.14);
+    --danger-ink: #f87171;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --scrim-dialog: rgba(11, 18, 32, 0.76);
+    --dialog-bg: #0b1220;
+    --shadow: rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+  [data-theme="light"] {
+    --bg: #FFFFFF;
+    --page-bg: #e8efed;
+    --bar-bg: #FFFFFF;
+    --device-shell: #ffffff;
+    --surface: #FFFFFF;
+    --surface-2: #E9F1EF;
+    --text: #0B1220;
+    --text-body: #1F2A33;
+    --text-muted: #52616B;
+    --text-faint: #5F6E78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --border-control: #7A8791;
+    --accent: #5EEAD4;
+    --accent-ink: #0B6E66;
+    --on-accent: #0B1220;
+    --accent-dim: #E3F3F0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --accent-border-strong: rgba(11, 110, 102, 0.5);
+    --focus-ring: #0B6E66;
+    --warn-ink: #8A5A0B;
+    --warn-dim: #F7EBD6;
+    --danger-ink: #B42318;
+    --danger-bg: #FDECEA;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --scrim-dialog: rgba(11, 18, 32, 0.32);
+    --dialog-bg: #FFFFFF;
+    --shadow: rgba(11, 18, 32, 0.12);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  body {
+    margin: 0; background: var(--page-bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased; line-height: 1.5;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text-muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* ---------- Page chrome ---------- */
+  .toolbar {
+    position: sticky; top: 0; z-index: 60; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 22px; background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px); border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); letter-spacing: 0.06em; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button { border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px; cursor: pointer; min-height: 44px; min-width: 44px; }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  main { max-width: 1320px; margin: 0 auto; padding: 0 22px 64px; }
+  .hero { padding: 34px 0 8px; max-width: 1040px; }
+  .hero-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 8px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.16; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 10px; color: var(--text-body); font-size: 14.5px; line-height: 1.75; max-width: 92ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 11.5px; }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .jump-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .jump-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-body); text-decoration: none; font-size: 12px; font-weight: 600; }
+  .jump-nav a:hover { border-color: var(--line-strong); color: var(--text); }
+  .jump-nav a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .rule-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 10px; margin-top: 16px; }
+  .rule-chip { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 10px 12px; }
+  .rule-chip strong { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 2px; }
+  .rule-chip span { font-size: 12px; color: var(--text-muted); line-height: 1.55; }
+  .section { padding: 34px 0 4px; }
+  .section > h2 { margin: 0 0 4px; font-size: 22px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 18px; color: var(--text-muted); font-size: 13.5px; line-height: 1.7; max-width: 92ch; }
+  .frames { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 26px 22px; align-items: start; }
+  .frame { margin: 0; min-width: 0; }
+  .frame > figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 0 2px 10px; font-size: 13px; font-weight: 650; color: var(--text); }
+  .frame > figcaption .tag { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-muted); }
+  .frame > figcaption .tag.signal { color: var(--accent-ink); border-color: var(--accent-border-strong); background: var(--accent-dim); }
+  .frame > figcaption .tag.warn { color: var(--warn-ink); border-color: var(--warn-ink); background: var(--warn-dim); }
+  .frame-note { margin: 10px 2px 0; font-size: 12px; color: var(--text-muted); line-height: 1.65; }
+  .frame-note code { font-size: 11px; }
+
+  .phone { width: 408px; max-width: 100%; padding: 10px; border-radius: 46px; background: var(--device-shell); border: 1px solid var(--line); box-shadow: 0 18px 50px var(--shadow); }
+  .phone.narrow { width: 340px; }
+  .screen { --fs: 1; position: relative; width: 388px; max-width: 100%; height: 842px; border-radius: 36px; overflow: hidden; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
+  .phone.narrow .screen { width: 320px; height: 568px; border-radius: 30px; }
+  html[data-fs="2"] .screen { --fs: 2; }
+  .screen.fs-200 { --fs: 2; }
+  .page { flex: 1; overflow-y: auto; overflow-x: hidden; background: var(--bg); }
+  .settings-head { position: relative; display: flex; align-items: center; min-height: 56px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--bar-bg); }
+  .settings-head h1 { position: absolute; left: 50%; transform: translateX(-50%); margin: 0; max-width: calc(100% - 112px); font-size: calc(20px * var(--fs)); font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+  .settings-head .icon-btn { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: 0; background: transparent; color: var(--text); cursor: default; }
+  .settings-head .icon-btn svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---------- Membership page (mirrors membership.css after redesign) ---------- */
+  .membership-page {
+    --mp-radius: 14px; --mp-radius-strip: 12px; --mp-gap-in: 8px; --mp-gap-group: 20px; --mp-gap-section: 28px;
+    display: flex; flex-direction: column; padding: 16px 16px 44px; background: var(--bg); color: var(--text);
+  }
+  .membership-page button { font-family: inherit; }
+  .membership-page button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .membership-page button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .membership-page button:not(:disabled):active { filter: brightness(0.92); }
+
+  .membership-status { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: var(--mp-radius-strip); border: 1px solid var(--line); background: var(--surface-2); }
+  .membership-status-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .membership-status-text { font-size: calc(16px * var(--fs)); font-weight: 600; line-height: 1.4; color: var(--text-body); }
+  .membership-status-sub { margin: 0; font-size: calc(14px * var(--fs)); line-height: 1.5; color: var(--text-muted); }
+  .membership-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--text-muted); font-size: calc(12px * var(--fs)); font-weight: 600; line-height: 1.5; white-space: nowrap; }
+  .membership-badge.plus { background: var(--surface); border-color: var(--accent-border-strong); color: var(--accent-ink); }
+  .membership-badge.processing { background: var(--accent-dim); border-color: var(--accent-border-strong); color: var(--accent-ink); }
+
+  .membership-upgrade { margin-top: var(--mp-gap-group); }
+  .membership-section-title { margin: 0; font-size: calc(20px * var(--fs)); font-weight: 700; line-height: 1.3; color: var(--text); }
+  .membership-benefit { margin: var(--mp-gap-in) 0 0; font-size: calc(16px * var(--fs)); font-weight: 400; line-height: 1.5; color: var(--text-body); }
+  .plan-wrap { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
+  .plan-card { display: flex; flex-direction: column; gap: var(--mp-gap-in); width: 100%; padding: 16px; border-radius: var(--mp-radius); border: 1px solid var(--line); background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
+  .plan-card.selected { border-color: var(--accent-ink); background: var(--accent-dim); box-shadow: 0 0 0 1px var(--accent-ink); }
+  @media (hover: hover) and (pointer: fine) {
+    .plan-card:hover:not(:disabled):not(.selected) { border-color: var(--line-strong); }
+  }
+  .membership-plan-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .membership-plan-radio { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--line-strong); flex: 0 0 auto; }
+  .membership-plan-radio::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--accent-ink); opacity: 0; }
+  .plan-card.selected .membership-plan-radio { border-color: var(--accent-ink); }
+  .plan-card.selected .membership-plan-radio::after { opacity: 1; }
+  .plan-name { font-size: calc(16px * var(--fs)); font-weight: 600; line-height: 1.4; color: var(--text); }
+  .plan-tag { margin-left: auto; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--accent-border-strong); background: var(--accent-dim); color: var(--accent-ink); font-size: calc(12px * var(--fs)); font-weight: 600; line-height: 1.5; white-space: nowrap; }
+  .plan-card.selected .plan-tag { background: var(--surface); }
+  .membership-price-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .membership-price { font-size: calc(26px * var(--fs)); font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--text); }
+  .membership-period { font-size: calc(14px * var(--fs)); line-height: 1.5; color: var(--text-muted); }
+  .plan-sub { font-size: calc(14px * var(--fs)); line-height: 1.5; color: var(--text-muted); }
+
+  .membership-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .membership-actions > button { min-height: 48px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+  .primary { display: flex; align-items: center; justify-content: center; width: 100%; padding: 13px 16px; border: 0; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-size: calc(17px * var(--fs)); font-weight: 600; cursor: pointer; }
+  .secondary { display: flex; align-items: center; justify-content: center; width: 100%; padding: 12px 16px; border-radius: 6px; border: 1px solid var(--border-control); background: transparent; color: var(--text); font-size: calc(17px * var(--fs)); font-weight: 400; cursor: pointer; }
+  .membership-auto-renew { margin: var(--mp-gap-in) 0 0; font-size: calc(12px * var(--fs)); line-height: 1.55; color: var(--text-muted); }
+  .membership-note { margin: var(--mp-gap-in) 0 0; font-size: calc(14px * var(--fs)); line-height: 1.55; color: var(--text-muted); }
+
+  .membership-account-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: var(--mp-radius); border: 1px solid var(--accent-border-strong); background: var(--accent-dim); }
+  .membership-account-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .membership-account-status { font-size: calc(14px * var(--fs)); font-weight: 600; color: var(--accent-ink); }
+  .membership-pill { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text-muted); font-size: calc(12px * var(--fs)); font-weight: 600; line-height: 1.5; white-space: nowrap; }
+  .membership-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }
+  .membership-pill.on { border-color: var(--accent-border-strong); color: var(--accent-ink); }
+  .membership-pill.off { border-color: var(--warn-ink); background: var(--warn-dim); color: var(--warn-ink); }
+  .membership-account-title { margin: 0; font-size: calc(26px * var(--fs)); font-weight: 700; line-height: 1.15; color: var(--text); }
+  .membership-account-detail { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--accent-border); }
+  .membership-plan-line { font-size: calc(16px * var(--fs)); font-weight: 600; line-height: 1.4; color: var(--text); }
+  .membership-until { font-size: calc(14px * var(--fs)); line-height: 1.5; color: var(--text-body); }
+  .membership-renew-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+  .membership-renew-note { font-size: calc(14px * var(--fs)); line-height: 1.5; color: var(--text-muted); }
+  .membership-renew-note.warn { color: var(--warn-ink); font-weight: 600; }
+  .membership-account-card .membership-actions { margin-top: 4px; }
+
+  .membership-change-card { display: flex; flex-direction: column; gap: var(--mp-gap-in); margin-top: var(--mp-gap-group); padding: 16px; border-radius: var(--mp-radius); border: 1px solid var(--line); background: var(--surface); }
+  .membership-change-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .membership-change-head strong { font-size: calc(16px * var(--fs)); font-weight: 600; color: var(--text); }
+  .change-tag { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--accent-border-strong); background: var(--accent-dim); color: var(--accent-ink); font-size: calc(12px * var(--fs)); font-weight: 600; line-height: 1.5; white-space: nowrap; }
+  .membership-change-rule { margin: 0; font-size: calc(14px * var(--fs)); line-height: 1.5; color: var(--text-body); }
+  .change-text { margin: 0; font-size: calc(14px * var(--fs)); line-height: 1.55; color: var(--text-body); }
+  .change-hint { margin: 0; font-size: calc(12px * var(--fs)); line-height: 1.5; color: var(--text-muted); }
+  .membership-change-card .membership-actions { margin-top: 4px; }
+
+  .membership-footer { display: flex; flex-direction: column; gap: 10px; margin-top: var(--mp-gap-section); }
+  .membership-footnote { margin: 0; font-size: calc(12px * var(--fs)); line-height: 1.55; color: var(--text-muted); }
+  .membership-disclosure { display: flex; flex-direction: column; }
+  .membership-disclosure-toggle { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; min-height: 44px; padding: 0 2px; border: 0; background: none; color: var(--accent-ink); font-size: calc(12px * var(--fs)); font-weight: 600; cursor: pointer; }
+  .membership-disclosure-toggle .chev { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s ease; }
+  .membership-disclosure-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .membership-disclosure-panel { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--accent-border); font-size: calc(12px * var(--fs)); line-height: 1.55; color: var(--text-muted); }
+  .membership-links { display: flex; align-items: center; gap: 4px; margin: 0; flex-wrap: wrap; }
+  .membership-link { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 4px; border: 0; background: none; color: var(--accent-ink); font-size: calc(12px * var(--fs)); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+
+  .membership-card { display: flex; flex-direction: column; gap: var(--mp-gap-in); padding: 16px; border-radius: var(--mp-radius); border: 1px solid var(--line); background: var(--surface); }
+  .membership-badge-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .membership-title { margin: 0; font-size: calc(20px * var(--fs)); font-weight: 700; line-height: 1.3; color: var(--text); }
+  .membership-checking { margin: 0; font-size: calc(14px * var(--fs)); line-height: 1.5; color: var(--text-muted); }
+  .membership-notice { margin-top: var(--mp-gap-in); padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--surface); font-size: calc(14px * var(--fs)); line-height: 1.55; color: var(--text); }
+  .membership-notice p { margin: 0; }
+  .membership-notice-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .membership-notice-actions > button { min-height: 44px; }
+  .membership-sync-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--mp-gap-in); margin-top: var(--mp-gap-group); padding: 16px; border-radius: var(--mp-radius); border: 1px solid var(--line); background: var(--surface); }
+  .membership-sync-ring { width: 24px; height: 24px; border: 2px solid var(--line-strong); border-top-color: var(--accent-ink); border-radius: 999px; animation: spin 1s linear infinite; }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .membership-sync-ring { animation: none; } }
+  .membership-sync-title { margin: 0; font-size: calc(16px * var(--fs)); font-weight: 600; color: var(--text); }
+  .membership-sync-sub { margin: 0; font-size: calc(14px * var(--fs)); line-height: 1.55; color: var(--text-body); }
+  .membership-sync-hint { margin: 0; font-size: calc(12px * var(--fs)); line-height: 1.55; color: var(--text-muted); }
+  .membership-steps { margin: 0; padding-left: 18px; font-size: calc(12px * var(--fs)); line-height: 1.7; color: var(--text-muted); }
+  .membership-conflict-card { display: flex; flex-direction: column; gap: 10px; margin-top: var(--mp-gap-group); padding: 16px; border-radius: var(--mp-radius); border: 1px solid var(--line-strong); background: var(--surface); }
+  .membership-conflict-title { margin: 0; font-size: calc(16px * var(--fs)); font-weight: 600; line-height: 1.4; color: var(--text); overflow-wrap: anywhere; }
+  .membership-conflict-body { margin: 0; font-size: calc(14px * var(--fs)); line-height: 1.55; color: var(--text-body); overflow-wrap: anywhere; }
+  .membership-conflict-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+  .membership-conflict-actions > button { min-height: 48px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+  .membership-conflict-support { align-self: flex-start; min-height: 44px; padding: 0 8px; border: 0; background: none; color: var(--accent-ink); font-size: calc(13px * var(--fs)); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+
+  .dialog-wrap { position: absolute; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; padding: 20px; background: var(--scrim-dialog); }
+  .dialog-wrap.show { display: flex; }
+  .dialog { width: 100%; max-width: 320px; padding: 18px; border-radius: 16px; background: var(--dialog-bg); border: 1px solid var(--line); box-shadow: 0 18px 50px var(--shadow); display: flex; flex-direction: column; gap: 10px; }
+  .dialog h2 { margin: 0; font-size: calc(20px * var(--fs)); font-weight: 700; }
+  .dialog p { margin: 0; font-size: calc(14px * var(--fs)); line-height: 1.55; color: var(--text-body); }
+  .membership-manage-plan strong { font-size: calc(16px * var(--fs)); color: var(--text); }
+  .membership-manage-until { color: var(--text-body); }
+  .dialog-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+  .dialog-actions > button { min-height: 48px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+
+  /* ---------- Spec cards & tables ---------- */
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 14px; }
+  .spec-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 14px 16px; }
+  .spec-card h3 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+  .spec-card p { margin: 0 0 8px; font-size: 12.5px; line-height: 1.65; color: var(--text-body); }
+  .spec-card ul { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.7; color: var(--text-body); }
+  .spec-card code { font-size: 11px; }
+  table.ct { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+  table.ct th, table.ct td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.ct th { color: var(--text-muted); font-weight: 600; white-space: nowrap; }
+  table.ct td { color: var(--text-body); }
+  table.ct td.num { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text); font-weight: 600; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--line-strong); vertical-align: -1px; margin-right: 5px; }
+  footer.page-foot { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-muted); line-height: 1.7; }
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 会员页重设计 Hi-Fi<span>2027-01-02 · 免费/到期态 + Plus 生效态</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button type="button" id="langZh" aria-pressed="true">中</button>
+    <button type="button" id="langEn" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" id="themeDark" aria-pressed="true">Dark</button>
+    <button type="button" id="themeLight" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">Text</span>
+  <div class="seg" role="group" aria-label="Text size">
+    <button type="button" id="fs100" aria-pressed="true">100%</button>
+    <button type="button" id="fs200" aria-pressed="false">200%</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="hero-kicker">STAGE 0 · DESIGN FREEZE · 2027-01-02</div>
+    <h1><span class="zh">会员页重设计：免费 / 到期态 与 Plus 生效态</span><span class="en">Membership page redesign: Free / ended and Plus active</span></h1>
+    <p><span class="zh">按总架构师 2027-01-02 裁决落地全部 P0 + P1 + 指定 P2：一个主角、一个主按钮、accent 表达选中/推荐/生效、<code>--warn-*</code> 只留真正警示；条款下沉页脚折叠；PLUS 身份卡与当前订阅卡合并；自动续订三态；日期本地化（去掉 <code>UTC+8</code> 与 ISO 时刻）。规格全文见 <code>docs/design/membership-page-redesign-20270102.md</code>。</span><span class="en">Implements every P0 + P1 + the specified P2 per the 2027-01-02 ruling: one hero, one primary button, accent for selection / recommended / active, <code>--warn-*</code> only for real warnings; legal text moved into a footer disclosure; PLUS identity and current-subscription cards merged; three auto-renew states; localized dates (no <code>UTC+8</code>, no ISO timestamp). Full spec: <code>docs/design/membership-page-redesign-20270102.md</code>.</span></p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>390×844</strong> / 320×568 / 200%</span>
+      <span class="meta-chip"><strong>价格</strong> StoreKit displayPrice 占位：季度 $105.99 · 年度 $359.99</span>
+      <span class="meta-chip"><strong>日期</strong> zh 2027年1月2日 11:38 · en Jan 2, 2027, 11:38 AM</span>
+      <span class="meta-chip"><strong>令牌</strong> 全部复用 styles.css，无新增主题令牌</span>
+    </div>
+    <nav class="jump-nav" aria-label="Sections">
+      <a href="#sec-free"><span class="zh">A · 免费 / 到期</span><span class="en">A · Free / ended</span></a>
+      <a href="#sec-plus"><span class="zh">B · Plus 生效</span><span class="en">B · Plus active</span></a>
+      <a href="#sec-edge"><span class="zh">C · 加载 / 错误 / 冲突</span><span class="en">C · Loading / error / conflict</span></a>
+      <a href="#sec-size"><span class="zh">D · 320px / 200% / 展开</span><span class="en">D · 320px / 200% / expanded</span></a>
+      <a href="#sec-spec"><span class="zh">E · 规格与对比度</span><span class="en">E · Spec &amp; contrast</span></a>
+    </nav>
+    <div class="rule-strip">
+      <div class="rule-chip"><strong><span class="zh">一个主角</span><span class="en">One hero</span></strong><span><span class="zh">FREE：Plus 权益 + 方案价格；PLUS：当前方案 + 有效期 + 管理。</span><span class="en">FREE: Plus benefit + plan prices; PLUS: current plan + valid-until + manage.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">一个主按钮</span><span class="en">One primary button</span></strong><span><span class="zh">FREE「订阅…」；PLUS「管理订阅」；切换方案为描边次按钮。</span><span class="en">FREE “Subscribe…”; PLUS “Manage subscription”; switching is outlined secondary.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">accent = 选中 / 推荐 / 生效</span><span class="en">accent = selected / recommended / active</span></strong><span><span class="zh">琥珀 <code>--warn-*</code> 只用于自动续订关闭 / 即将到期 / 冲突。</span><span class="en">Amber <code>--warn-*</code> only for auto-renew off / ending / conflict.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">条款只在页脚出现一次</span><span class="en">Legal text once, in the footer</span></strong><span><span class="zh">短版常显 +「订阅说明 ▾」折叠完整原文；不挡在价格前。</span><span class="en">Short line visible + “Subscription details ▾” holds the full original text.</span></span></div>
+    </div>
+  </section>
+
+  <!-- ================= A · FREE ================= -->
+  <section class="section" id="sec-free">
+    <h2><span class="zh">A · 免费 / 到期态</span><span class="en">A · Free / ended states</span></h2>
+    <p class="lede"><span class="zh">状态条压成一行；权益句置顶；方案卡三层 + radio 指示 + 左对齐大号价格；主按钮写清方案/价格/周期；条款移到页脚折叠。点击方案卡可实时切换（主按钮与续订说明联动），点击「订阅说明」可展开原文。</span><span class="en">Status collapses into one compact strip; benefit leads; plan cards use a three-row layout with a radio indicator and left-aligned price; the CTA names plan, price and period; legal text moves to the footer disclosure. Click plan cards to switch live; click “Subscription details” to expand the original text.</span></p>
+    <div class="frames">
+      <figure class="frame" data-state="free" data-plan="annual" data-idx="a1">
+        <figcaption><span class="tag signal">A1</span><span class="zh">免费可购买（默认 · 年度选中）</span><span class="en">Free, purchasable (default · Annual selected)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">状态条 = 中性 <code>--surface-2</code> + 中文徽章「免费版」+ 16/600 状态；年度卡选中 = accent 2px 描边 + <code>--accent-dim</code> 底 + radio 圆点；「推荐」在右上；价格 26/700 左对齐；主按钮唯一青色。</span><span class="en">Strip = neutral <code>--surface-2</code> + localized badge + 16/600 status; selected Annual = accent 2px ring + <code>--accent-dim</code> + radio dot; “Recommended” at right; 26/700 left-aligned price; single teal CTA.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="free-expired" data-plan="annual" data-idx="a2">
+        <figcaption><span class="tag">A2</span><span class="zh">已到期（曾订阅 Plus）</span><span class="en">Ended (former Plus member)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">到期信息并入状态条第二行（<code>role="status"</code>），日期本地化「Plus 已于 2027年1月1日 07:19 到期，可重新订阅。」，不再用独立灰行与机器时间戳。</span><span class="en">Expiry joins the strip as a second line (<code>role="status"</code>) with a localized date; no standalone gray line, no machine timestamp.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="free" data-plan="quarterly" data-idx="a3">
+        <figcaption><span class="tag">A3</span><span class="zh">季度选中（联动态）</span><span class="en">Quarterly selected (linked state)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">选中季度：主按钮变为「订阅季度方案 · $105.99 / 3 个月」，按钮下续订说明变为「每 3 个月自动续订…」；年度卡恢复中性描边。</span><span class="en">Quarterly selected: CTA becomes “Subscribe to Quarterly · $105.99 / 3 months” and the note switches to “every 3 months”; Annual returns to a neutral border.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="free-unpurchasable" data-plan="annual" data-idx="a4">
+        <figcaption><span class="tag">A4</span><span class="zh">免费不可购买（iOS · canPurchase=false）</span><span class="en">Free, not purchasable (iOS · canPurchase=false)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">方案卡与主按钮原生 <code>disabled</code>（opacity .45）；按钮下「此版本暂不支持购买。」；无恢复购买入口（0.3.79 既定）。</span><span class="en">Plan cards and CTA are natively <code>disabled</code> (opacity .45); note under the button; no Restore entry (0.3.79).</span></p>
+      </figure>
+
+      <figure class="frame" data-state="free-offline" data-plan="annual" data-idx="a5">
+        <figcaption><span class="tag">A5</span><span class="zh">离线（离线提示 + 按钮禁用）</span><span class="en">Offline (status note + disabled CTA)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">离线提示以 <code>role="status"</code> 紧贴状态条下方；购买按钮禁用；方案卡仍可查看。</span><span class="en">Offline note (<code>role="status"</code>) sits right under the strip; CTA disabled; plans remain readable.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= B · PLUS ================= -->
+  <section class="section" id="sec-plus">
+    <h2><span class="zh">B · Plus 生效态</span><span class="en">B · Plus active states</span></h2>
+    <p class="lede"><span class="zh">身份卡与当前订阅卡合并为一张 accent 淡底卡：PLUS · 会员已生效 + 自动续订 pill；「管理订阅」是唯一青色主按钮；变更方案降为描边次按钮并去掉重复胶囊；自动续订三态（开/关/未知）；点「管理订阅」可打开弹窗，点「变更规则」可展开全文。</span><span class="en">Identity and current-subscription cards merge into one accent-tinted card: PLUS · active + auto-renew pill; “Manage subscription” is the only teal primary; plan switching becomes an outlined secondary with no duplicate pill; three auto-renew states; “Manage subscription” opens the dialog and “Change rules” expands the full text.</span></p>
+    <div class="frames">
+      <figure class="frame" data-state="plus-on" data-idx="b1">
+        <figcaption><span class="tag signal">B1</span><span class="zh">Plus 生效 · 自动续订中</span><span class="en">Plus active · auto-renewing</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">合并卡：<code>PLUS</code> 徽章 + 「会员已生效」+ 右上「● 自动续订中」pill；标题 26/700；分隔线后为方案行、有效期（本地化）、「到期后自动续订」；<strong>不显示「还剩 1 小时」</strong>；主按钮「管理订阅」；变更卡：无胶囊 + 一句降级规则 + 描边按钮「切换到季度订阅 · $105.99 / 3 个月」+「变更规则 ▾」。</span><span class="en">Merged card: <code>PLUS</code> badge + “Membership active” + top-right pill; 26/700 title; divider; plan line, localized valid-until, “Renews automatically on expiry” — <strong>no countdown</strong>; primary “Manage subscription”; change card: no pill, one downgrade rule, outlined switch button, collapsed rules.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-off" data-idx="b2">
+        <figcaption><span class="tag warn">B2</span><span class="zh">Plus 生效 · 已取消自动续订（还剩 1 小时）</span><span class="en">Plus active · auto-renew off (1 hr left)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">只有 <code>autoRenew === false</code> 才出现警示 pill「● 已取消自动续订」与 warn 色「还剩 1 小时」；其余结构不变，管理订阅仍可点。</span><span class="en">Only when <code>autoRenew === false</code>: warning pill “Auto-renew off” + warn-colored “1 hr left”; the rest is unchanged.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-unknown" data-idx="b3">
+        <figcaption><span class="tag">B3</span><span class="zh">Plus 生效 · 续订未知 / 跨端只读</span><span class="en">Plus active · renewal unknown / read-only</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">无 pill、无管理按钮、无变更卡；行 6 显示「续订与取消由 App Store 管理。」，卡下渠道说明。</span><span class="en">No pill, no manage button, no change card; line 6 shows the App Store note and the channel note sits below the card.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-pending" data-idx="b4">
+        <figcaption><span class="tag">B4</span><span class="zh">待生效降级（已请求变更方案）</span><span class="en">Pending downgrade (plan change requested)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">变更卡替换为待生效卡：标题 + 「待生效」accent pill + 本地化日期文本 + 提示；无按钮、无胶囊重复。</span><span class="en">Change card becomes a pending card: title + accent “Pending” pill + localized date text + hint; no button, no duplicate pill.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-dialog" data-idx="b5">
+        <figcaption><span class="tag">B5</span><span class="zh">管理订阅弹窗</span><span class="en">Manage subscription dialog</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">点击 B1「管理订阅」也可打开；<code>role="dialog" aria-modal="true"</code>；标题 20/700、方案 16/600、本地化有效期、说明 14px；「在 App Store 中管理」primary +「关闭」secondary；Esc/关闭回焦。</span><span class="en">Also opened from B1’s “Manage subscription”; <code>role="dialog" aria-modal="true"</code>; 20/700 title, 16/600 plan, localized date, 14px note; primary “Manage in App Store” + secondary “Close”; Esc/close returns focus.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= C · EDGE ================= -->
+  <section class="section" id="sec-edge">
+    <h2><span class="zh">C · 加载 / 错误 / 处理中 / 冲突</span><span class="en">C · Loading / error / processing / conflict</span></h2>
+    <p class="lede"><span class="zh">这些状态沿用既有中性卡与全部文案/行为；只把中性卡标题统一为 20/700，并去掉原 Plus 卡上的警告色样式（Plus 已改用合并卡）。</span><span class="en">These states keep the existing neutral card and all copy/behaviour; only the neutral card title is unified to 20/700 and the old Plus warning tint is gone.</span></p>
+    <div class="frames">
+      <figure class="frame" data-state="checking" data-idx="c1">
+        <figcaption><span class="tag">C1</span><span class="zh">查询中（CHECKING）</span><span class="en">Checking</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">中性卡 + <code>CHECKING</code> 徽章 + 标题「会员状态」+ <code>role="status"</code> 行；无方案、无按钮、无页脚。</span><span class="en">Neutral card + <code>CHECKING</code> badge + “Membership status” + <code>role="status"</code> line; no plans, no CTA, no footer.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="check-failed" data-idx="c2">
+        <figcaption><span class="tag">C2</span><span class="zh">检查失败（CHECK_FAILED）</span><span class="en">Check failed</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh"><code>role="alert"</code> 文案 + 描边次按钮「重试」（min-height 48）。</span><span class="en"><code>role="alert"</code> text + outlined “Try again” (min-height 48).</span></p>
+      </figure>
+
+      <figure class="frame" data-state="processing" data-idx="c3">
+        <figcaption><span class="tag">C3</span><span class="zh">处理中（PROCESSING · 确认中）</span><span class="en">Processing · confirming</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">中性卡 + 同步卡（spinner / 标题 16/600 / 副文 14px / 步骤 12px / 离开提示）；页脚仅链接（既有行为）。</span><span class="en">Neutral card + sync card (spinner / 16/600 title / 14px sub / 12px steps / leave hint); footer links only (existing behaviour).</span></p>
+      </figure>
+
+      <figure class="frame" data-state="blocked" data-idx="c4">
+        <figcaption><span class="tag warn">C4</span><span class="zh">归属冲突（409 · BLOCKED）</span><span class="en">Ownership conflict (409 · BLOCKED)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">中性卡「会员状态」+ 冲突卡（标题 16/600、正文 14px、主「在 App Store 中管理订阅」/ 次「重新检查」48px、登录提示、支持指引与链接）；<code>--warn-*</code> 只用于“交易已完成但未生效”的 alert 描边（本帧无）。</span><span class="en">Neutral “Membership status” card + conflict card (16/600 title, 14px body, 48px primary/secondary, login hint, support guide/link); <code>--warn-*</code> only for the charged-but-inactive alert border (not in this frame).</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= D · SIZE ================= -->
+  <section class="section" id="sec-size">
+    <h2><span class="zh">D · 320px / 200% 字号 / 折叠展开</span><span class="en">D · 320px / 200% text / expanded disclosure</span></h2>
+    <p class="lede"><span class="zh">工具栏的 200% 可切换全部帧；D2/D3 固定为 200% 以便对照。折叠区可点击开关；页脚链接 44px 热区。</span><span class="en">The toolbar 200% toggle scales every frame; D2/D3 are fixed at 200% for comparison. Disclosures toggle on click; footer links keep 44px targets.</span></p>
+    <div class="frames">
+      <figure class="frame" data-state="free-expired" data-plan="annual" data-idx="d1">
+        <figcaption><span class="tag">D1</span><span class="zh">320px 宽 · 免费/到期</span><span class="en">320px · free / ended</span></figcaption>
+        <div class="phone narrow"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">320 宽：卡片与文字不横向溢出；状态条到期行可换行；主按钮文案完整显示。</span><span class="en">At 320px nothing overflows horizontally; the expiry line wraps; the CTA stays complete.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="free" data-plan="annual" data-idx="d2">
+        <figcaption><span class="tag">D2</span><span class="zh">200% 字号 · 免费</span><span class="en">200% text · free</span></figcaption>
+        <div class="phone"><div class="screen fs-200"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">200%：价格行可折行；方案名/副行/按钮增高；无截断、无重叠、无横向溢出。</span><span class="en">At 200%: price row wraps; names/sub/buttons grow; no clipping, overlap or horizontal scroll.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-off" data-idx="d3">
+        <figcaption><span class="tag">D3</span><span class="zh">200% 字号 · Plus（已取消自动续订）</span><span class="en">200% text · Plus (auto-renew off)</span></figcaption>
+        <div class="phone"><div class="screen fs-200"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">200%：合并卡 head 可换行（pill 换行到下一行）；分隔线后各行正常增长；变更卡按钮与规则可换行。</span><span class="en">At 200%: the card head wraps (pill drops to the next line); rows grow naturally; change-card button and rule wrap.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="free-expired" data-plan="annual" data-expanded="details" data-idx="d4">
+        <figcaption><span class="tag">D4</span><span class="zh">订阅说明展开态（完整原文）</span><span class="en">Subscription details expanded (full original)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh"><code>aria-expanded="true"</code>，chevron 旋转 180°；面板上方 accent 细线；正文为完整 <code>addressBindingNotePurchasable</code> 原文（一字不删）。</span><span class="en"><code>aria-expanded="true"</code>, chevron rotated; accent hairline above; body is the complete original <code>addressBindingNotePurchasable</code> text.</span></p>
+      </figure>
+
+      <figure class="frame" data-state="plus-on" data-expanded="rules" data-idx="d5">
+        <figcaption><span class="tag">D5</span><span class="zh">变更规则展开态（去掉 ASC）</span><span class="en">Change rules expanded (no ASC jargon)</span></figcaption>
+        <div class="phone"><div class="screen"><div class="page"></div></div></div>
+        <p class="frame-note"><span class="zh">展开显示改写后的完整规则：「升级即时生效并按比例结算；降级在当前周期结束后生效。最终以 App Store 确认页为准。」</span><span class="en">Expanded full rule without internal jargon; the App Store confirmation page is final.</span></p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= E · SPEC ================= -->
+  <section class="section" id="sec-spec">
+    <h2><span class="zh">E · 规格摘要与对比度实测</span><span class="en">E · Spec summary &amp; measured contrast</span></h2>
+    <div class="spec-grid">
+      <div class="spec-card">
+        <h3><span class="zh">色彩语义</span><span class="en">Color semantics</span></h3>
+        <ul>
+          <li><span class="zh"><strong>accent</strong>：主按钮、选中方案卡（描边 + <code>--accent-dim</code> + radio）、推荐标签、PLUS 徽章 / 会员已生效 / 自动续订中 pill、折叠开关与链接。</span><span class="en"><strong>accent</strong>: primary button, selected plan (ring + <code>--accent-dim</code> + radio), recommended tag, PLUS badge / active / auto-renew pill, disclosure &amp; links.</span></li>
+          <li><span class="zh"><strong>中性</strong>：状态条（<code>--surface-2</code>）、未选方案、说明与脚注。</span><span class="en"><strong>Neutral</strong>: status strip (<code>--surface-2</code>), unselected plans, notes.</span></li>
+          <li><span class="zh"><strong>warn</strong>：仅自动续订已关闭 pill / 剩余时长警示 / 冲突 alert 描边。</span><span class="en"><strong>warn</strong>: only auto-renew-off pill / remaining-time warning / conflict alert border.</span></li>
+          <li><span class="zh">不新增金色令牌；不新增 <code>styles.css</code> 主题令牌。</span><span class="en">No gold token; no new <code>styles.css</code> theme tokens.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">字号五档 / 间距三档</span><span class="en">Five type steps / three spacing tiers</span></h3>
+        <ul>
+          <li><span class="zh">26/700 价格与 Plus 标题；20/700 区块标题；16（600/400）方案名、权益句、状态；14 副行/有效期/规则；12 脚注/标签/pill。按钮沿用共享 17/600。</span><span class="en">26/700 price &amp; Plus title; 20/700 section titles; 16 (600/400) names, benefit, status; 14 sub/until/rule; 12 footnotes/tags/pills. Buttons keep shared 17/600.</span></li>
+          <li><span class="zh">组内 4/8/12px；组间 20px；区块间 28px；卡片 16px 内边距、14px 圆角；状态条 12px 圆角。</span><span class="en">In-group 4/8/12px; group 20px; section 28px; card padding 16px, radius 14px; strip radius 12px.</span></li>
+          <li><span class="zh">触控：主/次按钮 48px，折叠开关 44px，链接 ≥44×44（Android 48）。</span><span class="en">Targets: primary/secondary 48px, disclosure 44px, links ≥44×44 (Android 48).</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">日期本地化</span><span class="en">Localized dates</span></h3>
+        <ul>
+          <li><span class="zh"><code>Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" })</code>；无 <code>UTC+8</code>、无 ISO 时刻。</span><span class="en"><code>Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" })</code>; no <code>UTC+8</code>, no ISO timestamp.</span></li>
+          <li><span class="zh">zh：<code>2027年1月2日 11:38</code>；en：<code>Jan 2, 2027, 11:38 AM</code>。</span><span class="en">zh: <code>2027年1月2日 11:38</code>; en: <code>Jan 2, 2027, 11:38 AM</code>.</span></li>
+          <li><span class="zh">两状态共用同一 helper（<code>formatMembershipDateLocal</code>）；调用点与测试清单见规格 §8。</span><span class="en">Both states share <code>formatMembershipDateLocal</code>; call sites and tests in spec §8.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">自动续订三态（Plus）</span><span class="en">Three auto-renew states (Plus)</span></h3>
+        <ul>
+          <li><span class="zh"><code>true</code>：「● 自动续订中」+「到期后自动续订」；<strong>不显示剩余时长</strong>。</span><span class="en"><code>true</code>: “Auto-renewing” + “Renews automatically on expiry”; <strong>no countdown</strong>.</span></li>
+          <li><span class="zh"><code>false</code>：warn pill「● 已取消自动续订」+ warn 色「还剩 1 小时」。</span><span class="en"><code>false</code>: warn pill + warn “1 hr left”.</span></li>
+          <li><span class="zh">未知 / 跨端只读：无 pill；「续订与取消由 App Store 管理。」；无管理按钮/变更卡。</span><span class="en">Unknown / read-only: no pill; App Store note; no manage button or change card.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">折叠与页脚</span><span class="en">Disclosure &amp; footer</span></h3>
+        <ul>
+          <li><span class="zh">FREE 短句：「订阅权益绑定当前地址；更换地址或删除服务端账号后无法恢复。」</span><span class="en">FREE short line: “Membership is tied to this address…”</span></li>
+          <li><span class="zh">PLUS 短句：「会员绑定当前地址；更换地址或删除服务端账号后无法恢复。管理订阅请在 App Store 操作。」</span><span class="en">PLUS short line adds “Manage your subscription in the App Store.”</span></li>
+          <li><span class="zh">「订阅说明 ▾」展开完整原文（两状态同文，一字不删）；「服务条款 · 隐私政策」两状态都在页脚最后。</span><span class="en">“Subscription details ▾” holds the full original text in both states; Terms · Privacy stay last in both.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">200% / 320px</span><span class="en">200% / 320px</span></h3>
+        <ul>
+          <li><span class="zh">无固定高度；价格行 <code>flex-wrap: wrap</code>；按钮 <code>white-space: normal; overflow-wrap: anywhere</code> 可增高。</span><span class="en">No fixed heights; price row wraps; buttons wrap and grow.</span></li>
+          <li><span class="zh">320px 下卡片/按钮/折叠正文均不横向溢出；触控热区不缩小。</span><span class="en">Nothing overflows at 320px; tap targets never shrink.</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="margin:26px 0 4px;font-size:15px"><span class="zh">对比度实测（WCAG 2.x；深色半透明令牌按与 #0b1220 合成计）</span><span class="en">Measured contrast (WCAG 2.x; dark translucent tokens composited over #0b1220)</span></h3>
+    <table class="ct">
+      <thead><tr><th><span class="zh">主题</span><span class="en">Theme</span></th><th><span class="zh">前景</span><span class="en">Foreground</span></th><th><span class="zh">背景</span><span class="en">Background</span></th><th><span class="zh">实测</span><span class="en">Ratio</span></th><th><span class="zh">用途</span><span class="en">Use</span></th></tr></thead>
+      <tbody>
+        <tr><td>Light</td><td><span class="swatch" style="background:#0B1220"></span>--text #0B1220</td><td>--bg #FFFFFF</td><td class="num">18.72:1</td><td><span class="zh">方案名、价格</span><span class="en">Plan names, price</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#0B1220"></span>--text #0B1220</td><td>--surface-2 #E9F1EF</td><td class="num">16.31:1</td><td><span class="zh">状态条「尚未订阅 Plus」</span><span class="en">Strip status text</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#0B1220"></span>--text #0B1220</td><td>--accent-dim #E3F3F0</td><td class="num">16.36:1</td><td><span class="zh">选中卡 / 合并卡文字</span><span class="en">Selected / Plus card text</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#1F2A33"></span>--text-body #1F2A33</td><td>#FFFFFF / #E3F3F0</td><td class="num">14.61:1 / 12.76:1</td><td><span class="zh">权益句、有效期、规则</span><span class="en">Benefit, valid-until, rules</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#52616B"></span>--text-muted #52616B</td><td>#FFFFFF / #E9F1EF / #E3F3F0</td><td class="num">6.40 / 5.58 / 5.59</td><td><span class="zh">副行、脚注、折叠正文</span><span class="en">Sub lines, notes, disclosure body</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#0B6E66"></span>--accent-ink #0B6E66</td><td>#FFFFFF / #E3F3F0</td><td class="num">6.11 / 5.34</td><td><span class="zh">推荐、会员已生效、折叠开关、链接</span><span class="en">Recommended, active, toggle, links</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#0B1220"></span>--on-accent #0B1220</td><td>--accent #5EEAD4</td><td class="num">12.66:1</td><td><span class="zh">主按钮</span><span class="en">Primary button</span></td></tr>
+        <tr><td>Light</td><td><span class="swatch" style="background:#8A5A0B"></span>--warn-ink #8A5A0B</td><td>--warn-dim #F7EBD6 / --accent-dim #E3F3F0</td><td class="num">5.02 / 5.17</td><td><span class="zh">自动续订关闭 pill / 剩余时长</span><span class="en">Auto-renew-off pill / remaining</span></td></tr>
+        <tr><td>Dark</td><td><span class="swatch" style="background:#e9f4f2"></span>--text #e9f4f2</td><td>--bg #0b1220 / accent-dim #173039</td><td class="num">16.66 / 12.31</td><td><span class="zh">标题、价格、方案行</span><span class="en">Titles, price, plan line</span></td></tr>
+        <tr><td>Dark</td><td><span class="swatch" style="background:#c5d0d0"></span>--text-body .84</td><td>#0b1220 / #173039</td><td class="num">11.86 / 9.15</td><td><span class="zh">权益句、有效期</span><span class="en">Benefit, valid-until</span></td></tr>
+        <tr><td>Dark</td><td><span class="swatch" style="background:#8c959a"></span>--text-muted .58</td><td>#0b1220 / #173039 / #202734</td><td class="num">6.13 / 5.21 / 5.49</td><td><span class="zh">副行、脚注、状态条</span><span class="en">Sub lines, notes, strip</span></td></tr>
+        <tr><td>Dark</td><td><span class="swatch" style="background:#5eead4"></span>--accent-ink #5eead4</td><td>#0b1220 / #173039</td><td class="num">12.66 / 9.35</td><td><span class="zh">推荐、会员已生效、开关、链接</span><span class="en">Recommended, active, toggle, links</span></td></tr>
+        <tr><td>Dark</td><td><span class="swatch" style="background:#0b1220"></span>--on-accent #0b1220</td><td>--accent #5eead4</td><td class="num">12.66:1</td><td><span class="zh">主按钮</span><span class="en">Primary button</span></td></tr>
+        <tr><td>Dark</td><td><span class="swatch" style="background:#e8b86d"></span>--warn-ink #e8b86d</td><td>#0b1220 / warn-dim #2a292b</td><td class="num">10.26 / 7.93</td><td><span class="zh">剩余时长 / 自动续订关闭 pill</span><span class="en">Remaining / auto-renew-off pill</span></td></tr>
+      </tbody>
+    </table>
+    <p class="frame-note"><span class="zh">所有承载文字的配对均 ≥ 4.5:1（最低 5.02:1）。非文字：<code>--border-control</code> #7A8791 on #FFFFFF = 3.68:1（次按钮描边）；选中卡描边 <code>--accent-ink</code> 白底 6.11:1 / 深底 12.66:1。</span><span class="en">Every text pair is ≥ 4.5:1 (lowest 5.02:1). Non-text: secondary button border 3.68:1; selected-card accent ring 6.11:1 on light / 12.66:1 on dark.</span></p>
+  </section>
+
+  <footer class="page-foot">
+    <p><span class="zh">原型说明：单文件自包含；价格 <code>$105.99</code> / <code>$359.99</code> 为仓库 <code>client/ios/src-tauri/gen/apple/Keel.storekit</code> 当前 <code>displayPrice</code> 占位（截图中的 <code>$149.99</code>/<code>$499.99</code> 为沙盒值），实现必须读取 StoreKit 返回值。日期为示例本地格式。地址/账号/时间为演示内容，无真实用户数据。本轮只写 <code>docs/design/</code>，未改代码、未 commit/push。</span><span class="en">Prototype note: single self-contained file; <code>$105.99</code> / <code>$359.99</code> are placeholders for the current <code>displayPrice</code> values in <code>client/ios/src-tauri/gen/apple/Keel.storekit</code> (the screenshots’ <code>$149.99</code>/<code>$499.99</code> are sandbox values); production must read StoreKit. Dates are sample local formats. No real user data. This round only writes <code>docs/design/</code>; no code changes, no commit/push.</span></p>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var P = { annual: "$359.99", quarterly: "$105.99" };
+
+  function T(zh, en) {
+    return '<span class="zh">' + zh + '</span><span class="en">' + en + '</span>';
+  }
+
+  var S = {
+    pageTitle: function () { return T("会员", "Membership"); },
+    back: function () { return "Back"; },
+    freeBadge: function () { return T("免费版", "Free plan"); },
+    plusBadge: function () { return T("PLUS", "PLUS"); },
+    notSubscribed: function () { return T("尚未订阅 Plus", "Not subscribed to Plus"); },
+    expiredLine: function () { return T("Plus 已于 2027年1月1日 07:19 到期，可重新订阅。", "Plus ended on Jan 1, 2027, 7:19 AM. You can subscribe again."); },
+    upgradeHeading: function () { return T("升级到 Plus", "Upgrade to Plus"); },
+    benefit: function () { return T("发送图片和语音消息。接收消息永远免费。", "Send photos and voice messages. Receiving messages is always free."); },
+    planAnnual: function () { return T("年度订阅", "Annual"); },
+    planQuarterly: function () { return T("季度订阅", "Quarterly"); },
+    recommended: function () { return T("推荐", "Recommended"); },
+    periodAnnual: function () { return T("/ 年", "/ year"); },
+    periodQuarterly: function () { return T("/ 3 个月", "/ 3 months"); },
+    subAnnual: function () { return T("每 12 个月自动续订", "Auto-renews every 12 months"); },
+    subQuarterly: function () { return T("每 3 个月自动续订", "Auto-renews every 3 months"); },
+    subscribeAnnual: function (p) { return T("订阅年度方案 · " + p + " / 年", "Subscribe to Annual · " + p + " / year"); },
+    subscribeQuarterly: function (p) { return T("订阅季度方案 · " + p + " / 3 个月", "Subscribe to Quarterly · " + p + " / 3 months"); },
+    autoRenewAnnual: function () { return T("每 12 个月自动续订，可随时在 App Store 取消；取消后当前周期结束前仍可使用。", "Auto-renews every 12 months. Cancel anytime in the App Store; access continues until the end of the current period."); },
+    autoRenewQuarterly: function () { return T("每 3 个月自动续订，可随时在 App Store 取消；取消后当前周期结束前仍可使用。", "Auto-renews every 3 months. Cancel anytime in the App Store; access continues until the end of the current period."); },
+    unpurchasable: function () { return T("此版本暂不支持购买。", "Purchases aren’t available in this build yet."); },
+    offline: function () { return T("离线：购买与恢复需要联网。", "Offline — purchases and Restore need a connection."); },
+    bindingShortFree: function () { return T("订阅权益绑定当前地址；更换地址或删除服务端账号后无法恢复。", "Membership is tied to this address. If you change addresses or delete your server account, it can’t be restored."); },
+    bindingShortPlus: function () { return T("会员绑定当前地址；更换地址或删除服务端账号后无法恢复。管理订阅请在 App Store 操作。", "Your membership is tied to this address. If you change addresses or delete your server account, it can’t be restored. Manage your subscription in the App Store."); },
+    detailsToggle: function () { return T("订阅说明", "Subscription details"); },
+    bindingFull: function () { return T("订阅权益绑定当前地址；删除服务端账号或更换地址后，原订阅无法在当前地址恢复或使用。可在 App Store 管理订阅；若订阅仍属于另一个 Keel 账号，重新订阅不会迁移到这里。如原 Keel 账号已删除，请重新检查订阅状态后再订阅。", "Subscription benefits are bound to the current address. After deleting your server account or changing addresses, the original subscription can’t be restored or used here. Manage it in the App Store; if it still belongs to another Keel account, subscribing again won’t move it here. If the original Keel account was deleted, check the subscription status again before subscribing."); },
+    terms: function () { return T("服务条款", "Terms of Service"); },
+    privacy: function () { return T("隐私政策", "Privacy Policy"); },
+    plusTitle: function () { return T("Plus 会员", "Plus membership"); },
+    activeStatus: function () { return T("会员已生效", "Membership active"); },
+    autoRenewing: function () { return T("自动续订中", "Auto-renewing"); },
+    autoRenewOff: function () { return T("已取消自动续订", "Auto-renew off"); },
+    autoRenewOnLine: function () { return T("到期后自动续订", "Renews automatically on expiry"); },
+    remaining1h: function () { return T("还剩 1 小时", "1 hr left"); },
+    renewUnknown: function () { return T("续订与取消由 App Store 管理。", "Renewal and cancellation are managed by the App Store."); },
+    currentPlanAnnual: function () { return T("年度订阅 · 12 个月", "Annual · 12 months"); },
+    until: function () { return T("有效期至 2027年1月2日 11:38", "Valid until Jan 2, 2027, 11:38 AM"); },
+    manageSubscription: function () { return T("管理订阅", "Manage subscription"); },
+    changePlan: function () { return T("变更方案", "Change plan"); },
+    ruleDowngrade: function () { return T("降级将在当前周期结束后生效。", "Downgrades take effect at the end of the current period."); },
+    ruleUpgrade: function () { return T("升级即时生效并按比例结算。", "Upgrades take effect immediately with proration."); },
+    switchQuarterly: function () { return T("切换到季度订阅 · " + P.quarterly + " / 3 个月", "Switch to Quarterly · " + P.quarterly + " / 3 months"); },
+    switchAnnual: function () { return T("切换到年度订阅 · " + P.annual + " / 年", "Switch to Annual · " + P.annual + " / year"); },
+    rulesToggle: function () { return T("变更规则", "Change rules"); },
+    rulesFull: function () { return T("升级即时生效并按比例结算；降级在当前周期结束后生效。最终以 App Store 确认页为准。", "Upgrades take effect immediately with proration; downgrades apply at the end of the current period. The App Store confirmation page is final."); },
+    pendingTitle: function () { return T("已请求变更方案", "Plan change requested"); },
+    pendingTag: function () { return T("待生效", "Pending"); },
+    pendingText: function () { return T("当前年度订阅到期后（2027年1月2日 11:38）将切换为季度订阅。期间保持年度权益；如需更改或取消，请在 App Store 中管理。", "After the current Annual term ends (Jan 2, 2027, 11:38 AM), your plan switches to Quarterly. Annual access stays active until then; manage or cancel in the App Store."); },
+    pendingHint: function () { return T("无需再次操作，到期后自动生效。", "No further action needed — applies automatically when the current term ends."); },
+    channelNote: function () { return T("此会员通过 App Store 订阅，管理或取消请在 iOS 设备的 App Store 中操作。", "This membership was purchased through the App Store. To manage or cancel it, use the App Store on an iOS device."); },
+    statusTitle: function () { return T("会员状态", "Membership status"); },
+    checking: function () { return T("正在检查会员状态…", "Checking membership status…"); },
+    checkingFailed: function () { return T("无法检查会员状态，请检查网络后重试。", "Couldn’t check membership status. Check your connection and try again."); },
+    retry: function () { return T("重试", "Try again"); },
+    processingTitle: function () { return T("会员开通成功，正在同步权益…", "Membership activated. Syncing your access…"); },
+    processingSub: function () { return T("正在确认，将自动更新，无需重复购买。", "Confirming automatically. No need to purchase again."); },
+    processingLeave: function () { return T("可以离开此页，同步会在后台继续。", "You can leave this page; syncing continues in the background."); },
+    step1: function () { return T("App Store 已确认付款", "App Store confirmed payment"); },
+    step2: function () { return T("正在同步会员权益", "Syncing membership access"); },
+    step3: function () { return T("完成后自动显示会员页", "Opens the active membership page automatically"); },
+    blockedTitle: function () { return T("订阅正在另一个 Keel 账号生效", "Subscription active on another Keel account"); },
+    blockedBody: function () { return T("当前 Apple 账户（Apple ID）的订阅正在另一个 Keel 账号上生效，当前 Keel 账号无法使用、恢复或购买它。取消订阅不会把会员转移过来。可前往 App Store 管理订阅，或使用原 Keel 账号登录。", "This Apple ID’s subscription is active on another Keel account. You can’t use, restore, or buy it with the current Keel account. Cancelling the subscription won’t move it here. Manage it in the App Store, or sign in with the original Keel account."); },
+    blockedRecent: function () { return T("如果你最近在 App Store 完成了购买但会员未生效，请在 App Store 管理订阅或联系支持。", "If you recently completed a purchase in the App Store and membership isn’t active, manage the subscription in the App Store or contact support."); },
+    manageStore: function () { return T("在 App Store 中管理订阅", "Manage subscription in the App Store"); },
+    recheck: function () { return T("重新检查", "Check again"); },
+    loginHint: function () { return T("如需使用此订阅，请在设置中退出当前 Keel 账号，并使用原 Keel 账号登录。", "To use this subscription, sign out of the current Keel account and sign in with the original one in Settings."); },
+    supportGuide: function () { return T("若原 Keel 账号已删除或无法登录，请联系支持：设置 → 帮助与法律 → 支持。", "If the original Keel account was deleted or you can’t access it, contact support: Settings → Help & legal → Support."); },
+    support: function () { return T("联系支持", "Contact support"); },
+    manageTitle: function () { return T("管理订阅", "Manage subscription"); },
+    manageNote: function () { return T("除非取消，否则 Keel Plus 会自动续订。更改方案与取消由 App Store 处理；当前已付费周期内仍可继续使用。", "Keel Plus renews automatically unless cancelled. Plan changes and cancellation are handled by the App Store; access continues until the end of the current paid period."); },
+    manageInStore: function () { return T("在 App Store 中管理", "Manage in App Store"); },
+    close: function () { return T("关闭", "Close"); }
+  };
+
+  function chevron() {
+    return '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+  }
+
+  function headHTML() {
+    return '<div class="settings-head">' +
+      '<button class="icon-btn" type="button" aria-label="' + S.back() + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>' +
+      '<h1>' + S.pageTitle() + '</h1>' +
+      '</div>';
+  }
+
+  function disclosure(idx, key, expanded, labelFn, bodyFn) {
+    var id = 'mp-' + key + '-' + idx;
+    return '<div class="membership-disclosure">' +
+      '<button class="membership-disclosure-toggle" type="button" aria-expanded="' + (expanded ? 'true' : 'false') + '" aria-controls="' + id + '" data-toggle="' + key + '">' +
+      labelFn() + chevron() +
+      '</button>' +
+      '<div class="membership-disclosure-panel" id="' + id + '"' + (expanded ? '' : ' hidden') + '>' + bodyFn() + '</div>' +
+      '</div>';
+  }
+
+  function footer(isPlus, expandedDetails, idx) {
+    return '<footer class="membership-footer">' +
+      '<p class="membership-footnote">' + (isPlus ? S.bindingShortPlus() : S.bindingShortFree()) + '</p>' +
+      disclosure(idx, 'details', expandedDetails, S.detailsToggle, S.bindingFull) +
+      '<p class="membership-links">' +
+      '<button class="membership-link" type="button">' + S.terms() + '</button>' +
+      '<span aria-hidden="true">·</span>' +
+      '<button class="membership-link" type="button">' + S.privacy() + '</button>' +
+      '</p>' +
+      '</footer>';
+  }
+
+  function footerLinksOnly() {
+    return '<footer class="membership-footer">' +
+      '<p class="membership-links">' +
+      '<button class="membership-link" type="button">' + S.terms() + '</button>' +
+      '<span aria-hidden="true">·</span>' +
+      '<button class="membership-link" type="button">' + S.privacy() + '</button>' +
+      '</p>' +
+      '</footer>';
+  }
+
+  function statusStrip(subHTML) {
+    return '<div class="membership-status">' +
+      '<div class="membership-status-row">' +
+      '<span class="membership-badge">' + S.freeBadge() + '</span>' +
+      '<span class="membership-status-text">' + S.notSubscribed() + '</span>' +
+      '</div>' +
+      (subHTML ? '<p class="membership-status-sub" role="status">' + subHTML + '</p>' : '') +
+      '</div>';
+  }
+
+  function planCard(id, selected, disabled) {
+    var annual = id === 'annual';
+    return '<button class="plan-card' + (selected ? ' selected' : '') + '" type="button" role="radio" aria-checked="' + (selected ? 'true' : 'false') + '" tabindex="' + (selected ? '0' : '-1') + '" data-plan="' + id + '"' + (disabled ? ' disabled' : '') + '>' +
+      '<span class="membership-plan-head">' +
+      '<span class="membership-plan-radio" aria-hidden="true"></span>' +
+      '<span class="plan-name">' + (annual ? S.planAnnual() : S.planQuarterly()) + '</span>' +
+      (annual ? '<span class="plan-tag">' + S.recommended() + '</span>' : '') +
+      '</span>' +
+      '<span class="membership-price-row">' +
+      '<span class="membership-price">' + P[id] + '</span>' +
+      '<span class="membership-period">' + (annual ? S.periodAnnual() : S.periodQuarterly()) + '</span>' +
+      '</span>' +
+      '<span class="plan-sub">' + (annual ? S.subAnnual() : S.subQuarterly()) + '</span>' +
+      '</button>';
+  }
+
+  function freeBody(opts) {
+    var plan = opts.plan === 'quarterly' ? 'quarterly' : 'annual';
+    var price = P[plan];
+    var btn = plan === 'annual' ? S.subscribeAnnual(price) : S.subscribeQuarterly(price);
+    var autoRenew = plan === 'annual' ? S.autoRenewAnnual() : S.autoRenewQuarterly();
+    var disabled = opts.unpurchasable || opts.offline;
+    var body = statusStrip(opts.expired ? S.expiredLine() : '');
+    if (opts.offline) {
+      body += '<p class="membership-note" role="status">' + S.offline() + '</p>';
+    }
+    body += '<section class="membership-upgrade" aria-labelledby="mp-upgrade-' + opts.idx + '">' +
+      '<h3 class="membership-section-title" id="mp-upgrade-' + opts.idx + '">' + S.upgradeHeading() + '</h3>' +
+      '<p class="membership-benefit">' + S.benefit() + '</p>' +
+      '<div class="plan-wrap" role="radiogroup" aria-labelledby="mp-upgrade-' + opts.idx + '">' +
+      planCard('annual', plan === 'annual', disabled) +
+      planCard('quarterly', plan === 'quarterly', disabled) +
+      '</div>' +
+      '<div class="membership-actions"><button class="primary" type="button"' + (disabled ? ' disabled' : '') + '>' + btn + '</button></div>';
+    if (opts.unpurchasable) {
+      body += '<p class="membership-note">' + S.unpurchasable() + '</p>';
+    }
+    body += '<p class="membership-auto-renew">' + autoRenew + '</p>' +
+      '</section>';
+    body += footer(false, opts.detailsExpanded, opts.idx);
+    return body;
+  }
+
+  function plusBody(opts) {
+    var renew = opts.renew || 'on';
+    var pill = '';
+    var renewLine = '';
+    if (renew === 'on') {
+      pill = '<span class="membership-pill on"><span class="dot" aria-hidden="true"></span>' + S.autoRenewing() + '</span>';
+      renewLine = '<span class="membership-renew-note">' + S.autoRenewOnLine() + '</span>';
+    } else if (renew === 'off') {
+      pill = '<span class="membership-pill off"><span class="dot" aria-hidden="true"></span>' + S.autoRenewOff() + '</span>';
+      renewLine = '<span class="membership-renew-note warn">' + S.remaining1h() + '</span>';
+    } else {
+      renewLine = '<span class="membership-renew-note">' + S.renewUnknown() + '</span>';
+    }
+    var manage = opts.readonly ? '' :
+      '<div class="membership-actions"><button class="primary" type="button" data-open-dialog>' + S.manageSubscription() + '</button></div>';
+    var body = '<section class="membership-account-card" aria-labelledby="mp-account-' + opts.idx + '">' +
+      '<div class="membership-account-head">' +
+      '<span class="membership-badge plus">' + S.plusBadge() + '</span>' +
+      '<span class="membership-account-status">' + S.activeStatus() + '</span>' +
+      pill +
+      '</div>' +
+      '<h2 class="membership-account-title" id="mp-account-' + opts.idx + '">' + S.plusTitle() + '</h2>' +
+      '<p class="membership-benefit" style="margin-top:0">' + S.benefit() + '</p>' +
+      '<div class="membership-account-detail">' +
+      '<span class="membership-plan-line">' + S.currentPlanAnnual() + '</span>' +
+      '<span class="membership-until">' + S.until() + '</span>' +
+      '<span class="membership-renew-line">' + renewLine + '</span>' +
+      '</div>' +
+      manage +
+      '</section>';
+    if (opts.readonly) {
+      body += '<p class="membership-note">' + S.channelNote() + '</p>';
+    }
+    if (opts.pending) {
+      body += '<section class="membership-change-card">' +
+        '<div class="membership-change-head"><strong>' + S.pendingTitle() + '</strong><span class="change-tag">' + S.pendingTag() + '</span></div>' +
+        '<p class="change-text">' + S.pendingText() + '</p>' +
+        '<p class="change-hint">' + S.pendingHint() + '</p>' +
+        '</section>';
+    } else if (!opts.readonly) {
+      body += '<section class="membership-change-card" aria-labelledby="mp-change-' + opts.idx + '">' +
+        '<h3 class="membership-section-title" id="mp-change-' + opts.idx + '">' + S.changePlan() + '</h3>' +
+        '<p class="membership-change-rule">' + S.ruleDowngrade() + '</p>' +
+        '<div class="membership-actions"><button class="secondary" type="button">' + S.switchQuarterly() + '</button></div>' +
+        disclosure(opts.idx, 'rules', opts.rulesExpanded, S.rulesToggle, S.rulesFull) +
+        '</section>';
+    }
+    body += footer(true, opts.detailsExpanded, opts.idx);
+    return body;
+  }
+
+  function neutralCard(title, inner) {
+    return '<div class="membership-card">' +
+      '<div class="membership-badge-row"><span class="membership-badge">CHECKING</span></div>' +
+      '<h2 class="membership-title">' + title + '</h2>' + inner +
+      '</div>';
+  }
+
+  function checkingBody() {
+    return neutralCard(S.statusTitle(), '<p class="membership-checking" role="status">' + S.checking() + '</p>');
+  }
+
+  function checkFailedBody() {
+    return neutralCard(S.statusTitle(),
+      '<p class="membership-checking" role="alert">' + S.checkingFailed() + '</p>' +
+      '<div class="membership-notice-actions"><button class="secondary" type="button">' + S.retry() + '</button></div>');
+  }
+
+  function processingBody() {
+    return '<div class="membership-card">' +
+      '<div class="membership-badge-row"><span class="membership-badge processing">PROCESSING</span></div>' +
+      '<h2 class="membership-title">' + S.statusTitle() + '</h2>' +
+      '</div>' +
+      '<div class="membership-sync-card" role="status">' +
+      '<div class="membership-sync-ring" aria-hidden="true"></div>' +
+      '<h3 class="membership-sync-title">' + S.processingTitle() + '</h3>' +
+      '<p class="membership-sync-sub">' + S.processingSub() + '</p>' +
+      '<ul class="membership-steps"><li>' + S.step1() + '</li><li>' + S.step2() + '</li><li>' + S.step3() + '</li></ul>' +
+      '<p class="membership-sync-hint">' + S.processingLeave() + '</p>' +
+      '</div>' + footerLinksOnly();
+  }
+
+  function blockedBody() {
+    return '<div class="membership-card">' +
+      '<div class="membership-badge-row"><span class="membership-badge">' + S.freeBadge() + '</span></div>' +
+      '<h2 class="membership-title">' + S.statusTitle() + '</h2>' +
+      '</div>' +
+      '<div class="membership-conflict-card" role="status" tabindex="-1">' +
+      '<h3 class="membership-conflict-title">' + S.blockedTitle() + '</h3>' +
+      '<p class="membership-conflict-body">' + S.blockedBody() + '</p>' +
+      '<p class="membership-note membership-conflict-recent">' + S.blockedRecent() + '</p>' +
+      '<div class="membership-conflict-actions">' +
+      '<button class="primary" type="button">' + S.manageStore() + '</button>' +
+      '<button class="secondary" type="button">' + S.recheck() + '</button>' +
+      '</div>' +
+      '<p class="membership-note">' + S.loginHint() + '</p>' +
+      '<p class="membership-note">' + S.supportGuide() + '</p>' +
+      '<button class="membership-link membership-conflict-support" type="button">' + S.support() + '</button>' +
+      '</div>' + footerLinksOnly();
+  }
+
+  function manageDialog(idx) {
+    return '<div class="dialog-wrap show" data-close-dialog>' +
+      '<div class="dialog membership-manage" role="dialog" aria-modal="true" aria-labelledby="mp-manage-title-' + idx + '">' +
+      '<h2 id="mp-manage-title-' + idx + '">' + S.manageTitle() + '</h2>' +
+      '<p class="membership-manage-plan"><strong>' + S.currentPlanAnnual() + '</strong></p>' +
+      '<p class="membership-manage-until">' + S.until() + '</p>' +
+      '<p>' + S.manageNote() + '</p>' +
+      '<div class="dialog-actions">' +
+      '<button class="primary" type="button">' + S.manageInStore() + '</button>' +
+      '<button class="secondary" type="button" data-close-dialog>' + S.close() + '</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>';
+  }
+
+  function render(frame) {
+    var state = frame.dataset.state || 'free';
+    var idx = frame.dataset.idx || 'x';
+    var plan = frame.dataset.plan || 'annual';
+    var expanded = (frame.dataset.expanded || '').split(/\s+/).filter(Boolean);
+    var screen = frame.querySelector('.screen');
+    if (!screen) { return; }
+    var body = '';
+    var dialog = '';
+    var detailsExpanded = expanded.indexOf('details') >= 0;
+    var rulesExpanded = expanded.indexOf('rules') >= 0;
+
+    if (state === 'free') {
+      body = freeBody({ idx: idx, plan: plan, detailsExpanded: detailsExpanded });
+    } else if (state === 'free-expired') {
+      body = freeBody({ idx: idx, plan: plan, expired: true, detailsExpanded: detailsExpanded });
+    } else if (state === 'free-unpurchasable') {
+      body = freeBody({ idx: idx, plan: plan, unpurchasable: true, detailsExpanded: detailsExpanded });
+    } else if (state === 'free-offline') {
+      body = freeBody({ idx: idx, plan: plan, offline: true, detailsExpanded: detailsExpanded });
+    } else if (state === 'plus-on') {
+      body = plusBody({ idx: idx, renew: 'on', rulesExpanded: rulesExpanded, detailsExpanded: detailsExpanded });
+    } else if (state === 'plus-off') {
+      body = plusBody({ idx: idx, renew: 'off', rulesExpanded: rulesExpanded, detailsExpanded: detailsExpanded });
+    } else if (state === 'plus-unknown') {
+      body = plusBody({ idx: idx, renew: 'unknown', readonly: true, detailsExpanded: detailsExpanded });
+    } else if (state === 'plus-pending') {
+      body = plusBody({ idx: idx, renew: 'on', pending: true, detailsExpanded: detailsExpanded });
+    } else if (state === 'plus-dialog') {
+      body = plusBody({ idx: idx, renew: 'on', detailsExpanded: detailsExpanded });
+      dialog = manageDialog(idx);
+    } else if (state === 'checking') {
+      body = checkingBody();
+    } else if (state === 'check-failed') {
+      body = checkFailedBody();
+    } else if (state === 'processing') {
+      body = processingBody();
+    } else if (state === 'blocked') {
+      body = blockedBody();
+    }
+
+    if (frame.dataset.dialog === 'open') {
+      dialog = manageDialog(idx);
+    }
+
+    screen.innerHTML = '<div class="page">' + headHTML() + '<div class="membership-page">' + body + '</div></div>' + dialog;
+  }
+
+  function renderAll() {
+    var frames = document.querySelectorAll('.frame');
+    for (var i = 0; i < frames.length; i++) {
+      render(frames[i]);
+    }
+  }
+
+  function toggleExpanded(frame, key) {
+    var list = (frame.dataset.expanded || '').split(/\s+/).filter(Boolean);
+    var at = list.indexOf(key);
+    if (at >= 0) {
+      list.splice(at, 1);
+    } else {
+      list.push(key);
+    }
+    frame.dataset.expanded = list.join(' ');
+  }
+
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    if (!(target instanceof Element)) { return; }
+    var frame = target.closest('.frame');
+    if (frame) {
+      var card = target.closest('.plan-card');
+      if (card && !card.disabled) {
+        frame.dataset.plan = card.dataset.plan;
+        render(frame);
+        var next = frame.querySelector('.plan-card.selected');
+        if (next) { next.focus(); }
+        return;
+      }
+      var toggle = target.closest('[data-toggle]');
+      if (toggle) {
+        var key = toggle.dataset.toggle;
+        toggleExpanded(frame, key);
+        render(frame);
+        var again = frame.querySelector('[data-toggle="' + key + '"]');
+        if (again) { again.focus(); }
+        return;
+      }
+      var open = target.closest('[data-open-dialog]');
+      if (open) {
+        frame.dataset.dialog = 'open';
+        render(frame);
+        var dlg = frame.querySelector('.dialog');
+        if (dlg) { dlg.focus && dlg.focus(); }
+        return;
+      }
+      var close = target.closest('[data-close-dialog]');
+      if (close) {
+        delete frame.dataset.dialog;
+        render(frame);
+        return;
+      }
+    }
+    var id = target.id;
+    if (id === 'langZh' || id === 'langEn') {
+      document.documentElement.dataset.lang = id === 'langEn' ? 'en' : 'zh';
+      document.documentElement.lang = id === 'langEn' ? 'en' : 'zh-Hans';
+      document.getElementById('langZh').setAttribute('aria-pressed', id === 'langZh' ? 'true' : 'false');
+      document.getElementById('langEn').setAttribute('aria-pressed', id === 'langEn' ? 'true' : 'false');
+    } else if (id === 'themeDark' || id === 'themeLight') {
+      document.documentElement.dataset.theme = id === 'themeLight' ? 'light' : 'dark';
+      document.getElementById('themeDark').setAttribute('aria-pressed', id === 'themeDark' ? 'true' : 'false');
+      document.getElementById('themeLight').setAttribute('aria-pressed', id === 'themeLight' ? 'true' : 'false');
+    } else if (id === 'fs100' || id === 'fs200') {
+      document.documentElement.dataset.fs = id === 'fs200' ? '2' : '1';
+      document.getElementById('fs100').setAttribute('aria-pressed', id === 'fs100' ? 'true' : 'false');
+      document.getElementById('fs200').setAttribute('aria-pressed', id === 'fs200' ? 'true' : 'false');
+    }
+  });
+
+  document.addEventListener('keydown', function (event) {
+    var target = event.target;
+    if (!(target instanceof Element)) { return; }
+    var frame = target.closest('.frame');
+    if (!frame) { return; }
+    var card = target.closest('.plan-card');
+    if (card && (event.key === 'ArrowLeft' || event.key === 'ArrowUp' || event.key === 'ArrowRight' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      var nextPlan = card.dataset.plan === 'annual' ? 'quarterly' : 'annual';
+      frame.dataset.plan = nextPlan;
+      render(frame);
+      var focusCard = frame.querySelector('.plan-card[data-plan="' + nextPlan + '"]');
+      if (focusCard) { focusCard.focus(); }
+      return;
+    }
+    if (event.key === 'Escape' && frame.dataset.dialog) {
+      delete frame.dataset.dialog;
+      render(frame);
+    }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>
