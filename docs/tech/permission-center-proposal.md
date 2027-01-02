@@ -100,8 +100,8 @@ Android manifest 目前只有 `INTERNET`、`USE_BIOMETRIC`、`USE_FINGERPRINT`�
   - `core_init`、`status` 不启动任何 HTTP/WS/push 注册；引导期默认零网络（**2026-12-22 生效**：iOS 引导说明卡「继续」仅调用一次 `core.networkProbe()` 固定 `GET /v1/health` 探针，不经过也不打开本网络门、不登录/不建 WS/不注册 push；Android 引导期仍零网络；历史口径（2026-12-09）：引导期所有命令都不联网）。
   - 所有网络出口（后续的 auth、directory、messages、WS 连接、sync_pull、push token 注册）在发请求前检查门；门关时返回 `NETWORK`（或专门的 not-enabled 错误），**不开 socket**。
   - `lock` / duress / 擦除时把门关掉并断开 WS；解锁回到 Home 再打开。
-- 触发点：共享 UI 在**首次渲染 Home**（创建/导入完成点 Start 之后，或解锁后进入 Home）调用 `network_enable`。调用前先显示一次性的应用内说明（见 §6）。**2026-12-22 生效**：iOS 引导期另有一次独立的一次性网络说明卡（接受条款后首次选择创建/导入；详见 §6.1 第 6 项与 `network-permission-ux.md` §14），其「继续」只触发 `/v1/health` 系统无线数据探针，不调用 `network_enable`；Home 仍按原逻辑开闸。
-- 为什么不在 `commit/import/unlock` 成功时自动开：创建完成到点 Start 之间仍停留在引导页（"You're set"/地址页），自动开会在输入/展示页触发系统弹窗；解锁成功到 Home 之间也有一个过渡。**「Home 已显示」只有 UI 知道**，所以由 UI 发信号最可靠。
+- 触发点：共享 UI 在**首次渲染 Home**（创建/导入完成、第 5 步须知确认「我已了解，开始使用」之后，或解锁后进入 Home）调用 `network_enable`。调用前先显示一次性的应用内说明（见 §6）。**2026-12-22 生效**：iOS 引导期另有一次独立的一次性网络说明卡（接受条款后首次选择创建/导入；详见 §6.1 第 6 项与 `network-permission-ux.md` §14），其「继续」只触发 `/v1/health` 系统无线数据探针，不调用 `network_enable`；Home 仍按原逻辑开闸。
+- 为什么不在 `commit/import/unlock` 成功时自动开：创建完成到第 5 步须知确认（「我已了解，开始使用」）之间仍停留在引导页（第 4 步「设置昵称」/ “Set your nickname”、第 5 步「开始前，请了解这 4 件事」；旧称「大功告成 / You're set」），自动开会在输入/展示页触发系统弹窗；解锁成功到 Home 之间也有一个过渡。**「Home 已显示」只有 UI 知道**，所以由 UI 发信号最可靠。
 - 为什么不在壳启动时开：冷启动可能直接落在锁屏或引导页。
 - 门只约束**应用自身**的网络；iOS 系统键盘的蜂窝请求发生在 App 进程之外，不受此门影响（§7.3）。2026-12-09 用户拍板：接受该弹窗为 OS 例外，**不拦截**；网络门不声称能消除它。
 

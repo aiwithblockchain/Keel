@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 首次使用重要须知（四项特性告知）· 高保真</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  :root {
+    --doc-bg: #070c15;
+    --doc-panel: #0d1524;
+    --doc-line: rgba(233, 244, 242, 0.12);
+    --doc-text: #e9f4f2;
+    --doc-body: #b7c5d1;
+    --doc-muted: #8b9cab;
+    --doc-accent: #5eead4;
+    --doc-accent-dim: rgba(94, 234, 212, 0.1);
+    color-scheme: dark;
+  }
+  html { background: var(--doc-bg); }
+  body {
+    margin: 0;
+    background: var(--doc-bg);
+    color: var(--doc-text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "Helvetica Neue", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--doc-accent); outline-offset: 2px; }
+
+  .doc-shell { max-width: 1240px; margin: 0 auto; padding: 36px 24px 56px; }
+  .doc-kicker { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--doc-accent); }
+  .doc-head h1 { margin: 0; font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -0.02em; }
+  .doc-sub { margin: 12px 0 0; font-size: 15.5px; line-height: 1.65; color: var(--doc-body); max-width: 820px; }
+  .doc-sub code, .note-card code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: var(--doc-text); }
+  .doc-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip {
+    display: inline-flex; align-items: center; padding: 6px 10px;
+    border: 1px solid var(--doc-line); border-radius: 999px;
+    font-size: 12.5px; color: var(--doc-muted); background: var(--doc-panel);
+  }
+  .meta-chip.is-accent { color: var(--doc-accent); border-color: rgba(94, 234, 212, 0.28); background: var(--doc-accent-dim); }
+
+  .toolbar {
+    margin-top: 20px; padding: 12px 16px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px;
+    background: var(--doc-panel); border: 1px solid var(--doc-line); border-radius: 16px;
+  }
+  .control-group { display: flex; align-items: center; gap: 8px; }
+  .control-label { font-size: 12.5px; color: var(--doc-muted); white-space: nowrap; }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; background: #09111d; border: 1px solid var(--doc-line); border-radius: 10px; }
+  .seg button { min-height: 30px; padding: 0 10px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--doc-muted); }
+  .seg button[aria-pressed="true"] { background: #16233a; color: var(--doc-text); }
+  .toolbar-note { flex: 1 1 100%; font-size: 12.5px; color: var(--doc-muted); }
+
+  .stage { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; margin-top: 24px; }
+  .phone {
+    flex: 0 0 auto; width: calc(var(--screen-w, 390px) + 26px); height: 870px; padding: 12px;
+    border-radius: 52px; background: #05080f; border: 1px solid rgba(233, 244, 242, 0.14);
+    box-shadow: 0 30px 70px rgba(0, 0, 0, 0.45);
+  }
+  .phone-screen {
+    --fs: 1;
+    position: relative; width: 100%; height: 100%; overflow: hidden;
+    border-radius: 42px; display: flex; flex-direction: column;
+  }
+  /* Keel semantic tokens（与 packages/ui/src/styles.css 深色默认 / data-theme="light" 对齐） */
+  .phone-screen[data-theme="dark"] {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --border-control: rgba(233, 244, 242, 0.24);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+  }
+  .phone-screen[data-theme="light"] {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --border-control: #7a8791;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --on-accent: #0b1220;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+  }
+  .phone-screen { background: var(--bg); color: var(--text); }
+  .phone-screen[data-lang="zh"] .en { display: none; }
+  .phone-screen[data-lang="en"] .zh { display: none; }
+
+  .scroll-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+  .ob-scroll {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 16px 6px;
+    scrollbar-width: thin; scrollbar-color: var(--border-control) transparent;
+  }
+  .ob-scroll::-webkit-scrollbar { width: 4px; }
+  .ob-scroll::-webkit-scrollbar-thumb { background: var(--border-control); border-radius: 999px; }
+  .ob-scroll::-webkit-scrollbar-track { background: transparent; }
+  .scroll-fade {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 26px; pointer-events: none;
+    background: linear-gradient(to bottom, transparent, var(--bg));
+    opacity: 0;
+  }
+  .scroll-cue {
+    position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%);
+    padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--surface-2); color: var(--text-muted);
+    font-size: 11.5px; line-height: 1.4; white-space: nowrap; pointer-events: none;
+    opacity: 0;
+  }
+  .scroll-wrap.can-scroll-down .scroll-fade { opacity: 1; }
+  .scroll-wrap.can-scroll-down .scroll-cue { opacity: 1; }
+
+  .ob-top { display: flex; align-items: center; gap: 10px; min-height: 28px; margin-bottom: 4px; }
+  .ob-back { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin-left: -4px; color: var(--text); }
+  .ob-back svg { width: 22px; height: 22px; display: block; }
+  .ob-step { margin-left: auto; font-size: calc(12px * var(--fs)); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .ob-bar { margin-bottom: 10px; }
+  .progress { height: 1px; background: var(--line); border-radius: 999px; overflow: hidden; }
+  .progress i { display: block; height: 100%; width: 100%; background: var(--accent-ink); }
+  .ob-brand { display: flex; align-items: center; gap: 9px; margin-bottom: 10px; }
+  .brand-mark {
+    width: 24px; height: 24px; border: 2px solid var(--accent-ink); border-radius: 7px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 700; color: var(--accent-ink); flex: 0 0 auto;
+  }
+  .ob-brand strong { font-size: calc(16px * var(--fs)); font-weight: 600; }
+
+  .ob-title { font-size: calc(26px * var(--fs)); line-height: 1.2; font-weight: 700; letter-spacing: -0.01em; margin: 0 0 4px; text-wrap: balance; }
+  .ob-lede { color: var(--text-muted); font-size: calc(15px * var(--fs)); line-height: 1.4; margin: 0 0 10px; }
+
+  .notice-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .notice-card {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 10px 12px; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 14px;
+  }
+  .notice-icon {
+    flex: 0 0 auto; width: 34px; height: 34px; border-radius: 10px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--accent-dim); border: 1px solid var(--accent-border); color: var(--accent-ink);
+  }
+  .notice-icon svg { width: 20px; height: 20px; display: block; }
+  .notice-copy { min-width: 0; }
+  .notice-copy h2 { margin: 0 0 2px; font-size: calc(15.5px * var(--fs)); line-height: 1.3; font-weight: 600; color: var(--text); }
+  .notice-copy p { margin: 0; font-size: calc(13.5px * var(--fs)); line-height: 1.45; color: var(--text-body); text-wrap: pretty; }
+
+  .ob-actions {
+    flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px;
+    padding: 8px 16px 16px; background: var(--bg);
+  }
+  .notice-hint { margin: 0 2px; font-size: calc(12.5px * var(--fs)); line-height: 1.4; color: var(--text-muted); text-wrap: pretty; }
+  .consent {
+    display: flex; align-items: flex-start; gap: 10px; width: 100%; text-align: left; min-height: 44px;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+    color: var(--text); font-size: calc(14.5px * var(--fs)); line-height: 1.45; cursor: pointer;
+  }
+  .consent .box {
+    width: 18px; height: 18px; margin-top: 1px; border: 1px solid var(--border-control); border-radius: 5px;
+    flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+    color: var(--on-accent); font-size: 12px; font-weight: 700; line-height: 1;
+  }
+  .consent.on .box { background: var(--accent); border-color: var(--accent); }
+  .primary {
+    display: flex; align-items: center; justify-content: center; width: 100%; min-height: 44px;
+    padding: 12px 16px; border-radius: 8px; background: var(--accent); color: var(--on-accent);
+    font-weight: 600; font-size: calc(16.5px * var(--fs)); cursor: pointer;
+  }
+  .primary.disabled { background: var(--surface-2); color: var(--text-muted); cursor: default; }
+
+  /* 右侧说明栏 */
+  .notes { flex: 1 1 300px; min-width: 280px; display: flex; flex-direction: column; gap: 12px; }
+  .note-card { padding: 14px 16px; background: var(--doc-panel); border: 1px solid var(--doc-line); border-radius: 16px; }
+  .note-card h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--doc-accent); }
+  .note-card p, .note-card li { font-size: 13px; line-height: 1.6; color: var(--doc-body); margin: 0; }
+  .note-card ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+
+  @media (max-width: 760px) {
+    .phone { width: calc(min(var(--screen-w, 390px), 100vw - 32px) + 26px); height: 870px; padding: 8px; border-radius: 40px; }
+    .phone-screen { border-radius: 33px; }
+  }
+</style>
+</head>
+<body>
+<main class="doc-shell">
+  <header class="doc-head">
+    <p class="doc-kicker">Keel · 设计建议高保真（修订 3 r3：设计线定稿 + 评审回填 + 代码评审后口径更新；版式沿用修订 2）</p>
+    <h1>首次使用重要须知（四项特性告知）</h1>
+    <p class="doc-sub">
+      Onboarding 第 5 步「开始前，请了解这 4 件事」：账号创建/导入完成之后、进入聊天列表与统一权限检查之前，以 4 张卡片逐项说清 Keel 的 4 项特性，并用一次明确确认进入使用。手机屏内容区精确模拟 390×844（外框仅装饰）。对应设计文档
+      <code>docs/design/pre-use-notices-20270102.md</code>。
+    </p>
+    <div class="doc-meta">
+      <span class="meta-chip is-accent">定稿 · 修订 3 r3 · 已实现</span>
+      <span class="meta-chip">2027-01-02</span>
+      <span class="meta-chip">alice·UI设计 初稿 / Steven 定稿</span>
+      <span class="meta-chip">共享 UI · 双端同一份</span>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="control-group">
+      <span class="control-label">主题</span>
+      <div class="seg" role="group" aria-label="主题">
+        <button type="button" data-theme-btn="dark" aria-pressed="true">深色</button>
+        <button type="button" data-theme-btn="light" aria-pressed="false">浅色</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="control-label">语言</span>
+      <div class="seg" role="group" aria-label="语言">
+        <button type="button" data-lang-btn="zh" aria-pressed="true">中文</button>
+        <button type="button" data-lang-btn="en" aria-pressed="false">EN</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="control-label">宽度</span>
+      <div class="seg" role="group" aria-label="宽度">
+        <button type="button" data-width-btn="320" aria-pressed="false">320</button>
+        <button type="button" data-width-btn="375" aria-pressed="false">375</button>
+        <button type="button" data-width-btn="390" aria-pressed="true">390</button>
+        <button type="button" data-width-btn="430" aria-pressed="false">430</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="control-label">字号</span>
+      <div class="seg" role="group" aria-label="字号">
+        <button type="button" data-fs-btn="1" aria-pressed="true">100%</button>
+        <button type="button" data-fs-btn="2" aria-pressed="false">200%</button>
+      </div>
+    </div>
+    <span class="toolbar-note">勾选「我已阅读并了解以上 4 点」可预览主按钮从禁用变为可用；内容超出首屏时出现底部渐隐、「向下滚动查看全部 4 条」提示与细滚动条。「字号 200%」为原型模拟（文本放大下的可滚动可达）；成品沿用全 App px 字号，不随系统字号缩放（文档 §6 / §9 #8）。</span>
+  </div>
+
+  <div class="stage">
+    <div class="phone" id="phone">
+      <div class="phone-screen" id="screen" data-theme="dark" data-lang="zh">
+        <div class="scroll-wrap" id="scroll-wrap">
+          <div class="ob-scroll" id="ob-scroll">
+            <div class="ob-top">
+              <span class="ob-back" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+              </span>
+              <span class="ob-step">5 / 5</span>
+            </div>
+            <div class="ob-bar"><div class="progress"><i></i></div></div>
+            <div class="ob-brand"><span class="brand-mark" aria-hidden="true">K</span><strong>Keel</strong></div>
+
+            <h1 class="ob-title">
+              <span class="zh">开始前，请了解这 4 件事</span>
+              <span class="en">Four things to know before you start</span>
+            </h1>
+            <p class="ob-lede">
+              <span class="zh">Keel 和常见的聊天软件不太一样。请花一点时间读完这 4 点。</span>
+              <span class="en">Keel works differently from most chat apps. Take a moment to read these four points.</span>
+            </p>
+
+            <ul class="notice-list" role="list">
+              <li class="notice-card">
+                <span class="notice-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".7" fill="currentColor"/></svg>
+                </span>
+                <div class="notice-copy">
+                  <h2><span class="zh">密钥只在你手里</span><span class="en">Your key stays with you</span></h2>
+                  <p>
+                    <span class="zh">Keel 的消息是端到端加密的。恢复短语（相当于你的私钥）由你自己保管；一旦丢失，我们也无法帮你找回。</span>
+                    <span class="en">Messages are end-to-end encrypted. Your recovery phrase is effectively your private key — only you hold it. If you lose it, we can’t recover it for you.</span>
+                  </p>
+                </div>
+              </li>
+              <li class="notice-card">
+                <span class="notice-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h8"/></svg>
+                </span>
+                <div class="notice-copy">
+                  <h2><span class="zh">收到即删，换设备不同步</span><span class="en">Deleted on receipt, no history on a new device</span></h2>
+                  <p>
+                    <span class="zh">对方设备确认收到后，服务器会立即删除消息内容，不保存已收到的消息。换设备或重新导入账号后，不会同步历史聊天记录。</span>
+                    <span class="en">Once the recipient’s device confirms receipt, the server immediately deletes the message content and keeps no copy of received messages. Switching devices or importing your account again won’t bring back your chat history.</span>
+                  </p>
+                </div>
+              </li>
+              <li class="notice-card">
+                <span class="notice-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></svg>
+                </span>
+                <div class="notice-copy">
+                  <h2><span class="zh">7 天未接收，消息会被删除</span><span class="en">Unreceived after 7 days, deleted</span></h2>
+                  <p>
+                    <span class="zh">超过 7 天没有被接收的消息，服务器会删除，接收方再也收不到。开启通知，可提醒你及时接收。</span>
+                    <span class="en">If a message isn’t received within 7 days, the server deletes it and the recipient will never get it. Turn on notifications so you’re alerted in time.</span>
+                  </p>
+                </div>
+              </li>
+              <li class="notice-card">
+                <span class="notice-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
+                </span>
+                <div class="notice-copy">
+                  <h2><span class="zh">自毁密码清空本机 Keel 数据</span><span class="en">Self-destruct password erases Keel data on this device</span></h2>
+                  <p>
+                    <span class="zh">设置自毁密码后，在解锁界面输入它会静默清除本机全部 Keel 数据，包括本机账号，且无法撤销；之后需用恢复短语重新导入账号。</span>
+                    <span class="en">If you turn on the self-destruct password, entering it on the unlock screen silently erases all Keel data on this device, including your local account. It can’t be undone — you’ll need your recovery phrase to import your account again.</span>
+                  </p>
+                </div>
+              </li>
+            </ul>
+          </div>
+          <div class="scroll-fade" aria-hidden="true"></div>
+          <div class="scroll-cue" id="scroll-cue" aria-hidden="true">
+            <span class="zh">向下滚动查看全部 4 条 ↓</span>
+            <span class="en">Scroll to see all four ↓</span>
+          </div>
+        </div>
+
+        <div class="ob-actions">
+          <p class="notice-hint">
+            <span class="zh">接下来，Keel 会联网并请求通知权限，用于收发消息和提醒。</span>
+            <span class="en">Next, Keel will connect to the network to send messages and ask for notification permission to alert you.</span>
+          </p>
+          <button type="button" class="consent" id="ack" aria-pressed="false" aria-label="我已阅读并了解以上 4 点">
+            <span class="box" id="ack-box" aria-hidden="true"></span>
+            <span id="ack-text"><span class="zh">我已阅读并了解以上 4 点</span><span class="en">I have read and understand these four points</span></span>
+          </button>
+          <button type="button" class="primary disabled" id="cta" disabled>
+            <span class="zh">我已了解，开始使用</span><span class="en">I understand — get started</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <aside class="notes">
+      <section class="note-card">
+        <h3>时机（先须知，后权限）</h3>
+        <p>账号在第 3 步密码时创建；昵称之后进入本页，确认后才调用 <code>onComplete</code> → 写 <code>keel.permissionGuide.v1</code> pending → 空聊天列表 → <code>probe1</code> 与通知系统弹窗。须知在联网与系统授权之前，且不改动现有 <code>permissionSetup</code> 状态机。</p>
+      </section>
+      <section class="note-card">
+        <h3>形式与首屏</h3>
+        <ul>
+          <li>单页 4 卡纵向排列（非 4 屏轮播），每卡一图标 + 标题 + 1–2 句；底部一次确认（勾选 + 主按钮），无「跳过」，可返回上一步。</li>
+          <li>版式按 bob P1 压紧：390×844 中文默认字号 4 卡完整入屏；超出时保留细滚动条 + 底部渐隐 + 「向下滚动」提示（不隐藏滚动条）。</li>
+          <li>不使用 danger 红色；4 张卡同一中性样式，唯一信号色锚点是主按钮。</li>
+        </ul>
+      </section>
+      <section class="note-card">
+        <h3>用到的 token（与 styles.css 一致）</h3>
+        <ul>
+          <li>卡：<code>--surface</code> + 1px <code>--line</code>，圆角 14，内 10/12。</li>
+          <li>图标块：34×34，<code>--accent-dim</code> 底、<code>--accent-border</code> 边、<code>--accent-ink</code> 描边 1.7。</li>
+          <li>标题 26/700；卡标题 15.5/600 <code>--text</code>；正文 13.5/1.45 <code>--text-body</code>；lede 15 <code>--text-muted</code>。</li>
+        </ul>
+      </section>
+      <section class="note-card">
+        <h3>评审口径（bob PASS_WITH_NOTES 吸收）</h3>
+        <ul>
+          <li>术语定稿：端到端加密 / 恢复短语 / 自毁密码（en: end-to-end encryption / recovery phrase / self-destruct password）；「点对点」「助记词」「自毁模式」不进本页文案。</li>
+          <li>④ 用现有产品词「自毁密码」，写明可选开启、解锁界面输入触发、范围（本机 Keel 数据，含本机账号）与不可撤销。</li>
+          <li>② 写「对方设备确认收到后，服务器立即删除消息内容」；③ 统一用「删除」。</li>
+          <li>权限预期行改为平台中性措辞（Android 无网络运行时弹窗；iOS 无线数据弹窗仅蜂窝首次请求出现）。</li>
+          <li>强杀边界：接受并写入验收单；未勾选禁用主按钮；精确文案已由设计线定稿（修订 3，详见文档 §5 / §9）。</li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<script>
+  (function () {
+    var screen = document.getElementById("screen");
+    var phone = document.getElementById("phone");
+    var scroll = document.getElementById("ob-scroll");
+    var wrap = document.getElementById("scroll-wrap");
+    var ack = document.getElementById("ack");
+    var ackBox = document.getElementById("ack-box");
+    var ackText = document.getElementById("ack-text");
+    var cta = document.getElementById("cta");
+
+    var ARIA_ACK = {
+      zh: "我已阅读并了解以上 4 点",
+      en: "I have read and understand these four points"
+    };
+
+    function setPressed(selector, attr, active) {
+      document.querySelectorAll(selector).forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b.getAttribute(attr) === active));
+      });
+    }
+
+    function syncScrollCue() {
+      var more = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 2;
+      wrap.classList.toggle("can-scroll-down", more);
+    }
+
+    function applyLang(lang) {
+      screen.setAttribute("data-lang", lang);
+      document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+      ack.setAttribute("aria-label", ARIA_ACK[lang]);
+      setPressed("[data-lang-btn]", "data-lang-btn", lang);
+      syncScrollCue();
+    }
+
+    document.querySelectorAll("[data-theme-btn]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        screen.setAttribute("data-theme", btn.getAttribute("data-theme-btn"));
+        setPressed("[data-theme-btn]", "data-theme-btn", btn.getAttribute("data-theme-btn"));
+      });
+    });
+    document.querySelectorAll("[data-lang-btn]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        applyLang(btn.getAttribute("data-lang-btn"));
+      });
+    });
+    document.querySelectorAll("[data-width-btn]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        phone.style.setProperty("--screen-w", btn.getAttribute("data-width-btn") + "px");
+        setPressed("[data-width-btn]", "data-width-btn", btn.getAttribute("data-width-btn"));
+        syncScrollCue();
+      });
+    });
+    document.querySelectorAll("[data-fs-btn]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        screen.style.setProperty("--fs", btn.getAttribute("data-fs-btn"));
+        setPressed("[data-fs-btn]", "data-fs-btn", btn.getAttribute("data-fs-btn"));
+        syncScrollCue();
+      });
+    });
+
+    ack.addEventListener("click", function () {
+      var next = ack.getAttribute("aria-pressed") !== "true";
+      ack.setAttribute("aria-pressed", String(next));
+      ack.classList.toggle("on", next);
+      ackBox.textContent = next ? "✓" : "";
+      cta.disabled = !next;
+      cta.classList.toggle("disabled", !next);
+    });
+
+    scroll.addEventListener("scroll", syncScrollCue, { passive: true });
+    window.addEventListener("resize", syncScrollCue);
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(syncScrollCue).observe(scroll);
+    }
+    applyLang("zh");
+    syncScrollCue();
+  })();
+</script>
+</body>
+</html>
