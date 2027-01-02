@@ -241,6 +241,26 @@ export function onDownloadProgress(
   );
 }
 
+/**
+ * Copies a ready image file under the shell's media temp tree to the system
+ * clipboard, local-only on iOS. The shell validates the path, MIME and bytes;
+ * only a literal `true` means the image was copied.
+ */
+export async function writeImageToClipboard(
+  path: string,
+  mime: string,
+): Promise<boolean> {
+  try {
+    const copied: unknown = await invoke<boolean>("clipboard_write_image", {
+      path,
+      mime,
+    });
+    return copied === true;
+  } catch {
+    return false;
+  }
+}
+
 /** A local file staged in the app-private temp dir, ready for upload. */
 let idSequence = 0;
 
@@ -400,12 +420,21 @@ export async function cancelMediaTask(taskId: string): Promise<void> {
 }
 
 /**
+ * iOS media adapter plus the shell-only clipboard export. The shared
+ * `MediaAdapter.writeImageToClipboard?` member is landing in parallel; this
+ * intersection keeps the extra method typed without touching `packages/ui`.
+ */
+export interface IosMediaAdapter extends MediaAdapter {
+  writeImageToClipboard(path: string, mime: string): Promise<boolean>;
+}
+
+/**
  * Adapter injected through `MediaProvider`. `displayUrl` maps protected temp
  * paths to the asset protocol so `<img>`/`<audio>` can load them without
  * reading file contents through IPC.
  */
-export function createIosMedia(): MediaAdapter {
-  const adapter: MediaAdapter = {
+export function createIosMedia(): IosMediaAdapter {
+  const adapter: IosMediaAdapter = {
     pickImage,
     pickImages,
     libraryAlbums,
@@ -424,6 +453,7 @@ export function createIosMedia(): MediaAdapter {
     cancelTask: cancelMediaTask,
     onUploadProgress,
     onDownloadProgress,
+    writeImageToClipboard,
   };
   return adapter;
 }

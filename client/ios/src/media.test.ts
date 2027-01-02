@@ -9,6 +9,7 @@ import type { MediaSendOptions } from "@keel/ui";
 import {
   buildMediaUploadRequest,
   buildMessageAttachment,
+  createIosMedia,
   imageToJpeg,
   libraryAlbums,
   libraryImport,
@@ -511,6 +512,50 @@ test("library commands decode shell tuples and pass original through", async () 
       path: "/tmp/import-1.jpg",
       original: false,
     });
+  } finally {
+    mock.restore();
+  }
+});
+
+test("createIosMedia writeImageToClipboard invokes the shell and accepts only true", async () => {
+  let reply: unknown = true;
+  let reject = false;
+  const mock = installInvokeMock(async (command) => {
+    if (command !== "clipboard_write_image") {
+      throw new Error(`unexpected command ${command}`);
+    }
+    if (reject) {
+      throw { code: "INVALID_INPUT" };
+    }
+    return reply;
+  });
+  try {
+    const media = createIosMedia();
+    const jpegPath = "/data/secure/media-tmp/shell/received/a.jpg";
+    const pngPath = "/data/secure/media-tmp/shell/drafts/b.png";
+    assert.equal(await media.writeImageToClipboard(jpegPath, "image/jpeg"), true);
+    assert.equal(await media.writeImageToClipboard(pngPath, "image/png"), true);
+    assert.deepEqual(mock.calls[0], {
+      command: "clipboard_write_image",
+      args: { path: jpegPath, mime: "image/jpeg" },
+    });
+    assert.deepEqual(mock.calls[1], {
+      command: "clipboard_write_image",
+      args: { path: pngPath, mime: "image/png" },
+    });
+
+    for (const value of [false, null, undefined, 0, 1, "true", {}]) {
+      reply = value;
+      assert.equal(
+        await media.writeImageToClipboard(jpegPath, "image/jpeg"),
+        false,
+        `reply=${String(value)}`,
+      );
+    }
+
+    reject = true;
+    reply = true;
+    assert.equal(await media.writeImageToClipboard(jpegPath, "image/jpeg"), false);
   } finally {
     mock.restore();
   }

@@ -1374,6 +1374,28 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn clipboard_write_image_is_registered_and_blocked_by_invalidation() {
+        let source = include_str!("lib.rs");
+        assert_eq!(
+            source.matches("commands::clipboard_write_image,").count(),
+            2,
+            "clipboard_write_image must be registered in both debug and release handlers"
+        );
+        let (dir, state) = superseded_test_state("clipboard-write-image-gate");
+        assert!(state.guard_command("clipboard_write_image").is_ok());
+        let marker = crate::session_invalidation::SessionInvalidationMarker::new(None, 4409);
+        assert!(crate::session_invalidation::write_session_invalidation_marker_at(
+            &crate::session_invalidation::marker_path(&dir),
+            &marker
+        ));
+        assert_eq!(
+            state.guard_command("clipboard_write_image").unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Debug-only: shifts the lifecycle clock used for resume decisions so a
@@ -1431,6 +1453,27 @@ pub async fn clipboard_clear_if_unchanged(
     })
     .await
     .map_err(|_| crate::error::internal())
+}
+
+/// Copies a ready image under the shell's media temp tree to the general
+/// pasteboard, local-only so it never syncs through Universal Clipboard.
+/// Malformed requests fail as `INVALID_INPUT`; an unreadable, empty,
+/// oversized or mismatching file and any pasteboard failure answer `false`.
+#[tauri::command]
+pub async fn clipboard_write_image(
+    state: State<'_, CoreState>,
+    path: String,
+    mime: String,
+) -> Result<bool, CommandError> {
+    state.guard_command("clipboard_write_image")?;
+    state.ensure_unlocked()?;
+    let data_dir = state.media_data_dir()?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::clipboard::write_image(&data_dir, &path, &mime)
+    })
+    .await
+    .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
 }
 
 /// Saves a base64 PNG (no `data:` prefix) to the system photo library for the
