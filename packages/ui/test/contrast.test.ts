@@ -646,6 +646,17 @@ test("all non-fixed rules in styles.css and membership.css use semantic tokens a
     ".my-info-card",
     ".my-info-address",
     ".new-chat-menu .dock-option",
+    // Quoted image thumbnail surfaces.
+    ".msg-quote-body",
+    ".msg-quote-thumb",
+    ".msg-quote-thumb.placeholder",
+    ".msg-quote-thumb:focus-visible",
+    ".msg.me .msg-quote-thumb",
+    ".msg.me .msg-quote-thumb:focus-visible",
+    ".composer-reply-thumb",
+    ".composer-reply-thumb.placeholder",
+    ".composer-reply-thumb:focus-visible",
+    ':root[data-theme="light"] .composer-reply-thumb',
     // Phase B1b surfaces.
     ".brand-mark",
     ".ob-actions",
@@ -689,6 +700,57 @@ test("all non-fixed rules in styles.css and membership.css use semantic tokens a
       `expected migrated themeable rule ${selector}`,
     );
   }
+});
+
+test("quote thumbnail placeholder tokens keep AA contrast on every surface", () => {
+  const darkInboundTile = composite(
+    tokenColor(darkBlock, "--surface-2"),
+    composite(
+      tokenColor(darkBlock, "--surface-2"),
+      tokenColor(darkBlock, "--bg"),
+    ),
+  );
+  assert.ok(
+    contrastRatio(tokenColor(darkBlock, "--text-muted"), darkInboundTile) >=
+      4.5,
+  );
+  const lightInboundTile = composite(
+    tokenColor(lightBlock, "--surface-2"),
+    tokenColor(lightBlock, "--msg-them-bg"),
+  );
+  assert.ok(
+    contrastRatio(tokenColor(lightBlock, "--text-muted"), lightInboundTile) >=
+      4.5,
+  );
+  for (const map of [darkBlock, lightBlock]) {
+    const tile = composite(
+      { ...tokenColor(map, "--on-accent"), a: 0.1 },
+      tokenColor(map, "--msg-me-bg"),
+    );
+    const icon = composite(
+      { ...tokenColor(map, "--on-accent"), a: 0.72 },
+      tile,
+    );
+    assert.ok(contrastRatio(icon, tile) >= 4.5);
+    assert.ok(contrastIn(map, "--on-accent", "--msg-me-bg") >= 4.5);
+  }
+  const darkReplyBar = composite(
+    tokenColor(darkBlock, "--surface"),
+    tokenColor(darkBlock, "--bg"),
+  );
+  const darkReplyTile = composite(
+    tokenColor(darkBlock, "--surface-2"),
+    darkReplyBar,
+  );
+  assert.ok(
+    contrastRatio(tokenColor(darkBlock, "--text-muted"), darkReplyTile) >= 4.5,
+  );
+  assert.ok(
+    contrastRatio(
+      tokenColor(lightBlock, "--text-muted"),
+      tokenColor(lightBlock, "--surface"),
+    ) >= 4.5,
+  );
 });
 
 test("fixed dark surfaces use fixed tokens after phase B2a", () => {

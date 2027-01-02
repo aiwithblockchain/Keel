@@ -618,7 +618,7 @@ test("ChatScreen has one MessageBodyGate and keeps bubble handlers inside it", (
   const gateStart = chat.indexOf("<MessageBodyGate", mapStart);
   const gateEnd = chat.indexOf("</MessageBodyGate>", gateStart);
   const mapEnd = chat.indexOf(
-    "{visibleOutboxItems(outboxItems, messages).map((item, index, items) => (",
+    "{visibleOutboxItems(outboxItems, messages).map((item, index, items) => {",
     gateEnd,
   );
   assert.ok(mapStart > 0 && gateStart > mapStart && gateEnd > gateStart && mapEnd > gateEnd);

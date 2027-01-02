@@ -440,6 +440,7 @@ export interface Strings {
     cancelReply: string;
     voice: string;
     quoteFrom: (name: string) => string;
+    quotePhotoPreview: string;
     playThroughEarpiece: string;
     playingThroughHeadphones: string;
     playingThroughBluetooth: string;
@@ -1516,6 +1517,7 @@ const en: Strings = {
     cancelReply: "Cancel reply",
     voice: "Voice",
     quoteFrom: (name) => `Quoted message from ${name}`,
+    quotePhotoPreview: "Preview quoted photo",
     playThroughSpeaker: "Play through speaker",
     playThroughEarpiece: "Play through earpiece",
     playingThroughHeadphones: "Playing through headphones",
@@ -2652,6 +2654,7 @@ const zhHans: Strings = {
     cancelReply: "取消回复",
     voice: "语音",
     quoteFrom: (name) => `引用 ${name} 的消息`,
+    quotePhotoPreview: "预览引用的图片",
     playThroughSpeaker: "通过扬声器播放",
     playThroughEarpiece: "通过听筒播放",
     playingThroughHeadphones: "通过耳机播放",

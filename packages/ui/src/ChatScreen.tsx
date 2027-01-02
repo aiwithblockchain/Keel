@@ -104,11 +104,14 @@ import { VIEWER_CLOSE_OPEN_GUARD_MS } from "./viewerGestures.ts";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
 import {
   QuoteBlock,
+  QuotePhotoIcon,
   ReplyIcon,
   canReply,
+  quoteImageTarget,
   quoteSender,
   quoteSummary,
   quoteTargetAvailable,
+  resolveQuoteThumb,
 } from "./QuoteBlock.tsx";
 import {
   blockedFailedAttemptKeys,
@@ -710,6 +713,8 @@ export function ChatScreen({
   const paywallOpenRef = useRef(paywallOpen);
   paywallOpenRef.current = paywallOpen;
   const viewerReturnRef = useRef<HTMLElement | null>(null);
+  const viewerReturnPreferTriggerRef = useRef(false);
+  const quotePrefetchAttemptedRef = useRef(new Set<string>());
   const attachMenuRef = useRef(attachMenu);
   const messageMenuTargetRef = useRef<MessageMenuTarget | null>(null);
   const headerMenuRef = useRef(headerMenu);
@@ -740,6 +745,12 @@ export function ChatScreen({
     ? messageMap.get(detailsMessage.replyTo)
     : undefined;
   const detailsQuoteRevealed = quoteTargetRevealed(detailsQuoteTarget);
+  const detailsQuoteThumb = resolveQuoteThumb(
+    detailsQuoteTarget,
+    downloads,
+    detailsQuoteTarget ? quoteSeedFor(detailsQuoteTarget) : undefined,
+    detailsQuoteRevealed,
+  );
 
   // D36: chat modals/overlays, the MediaViewer and active voice recording
   // disable the native edge gesture. Message details deliberately stays
@@ -1028,7 +1039,13 @@ export function ChatScreen({
     '[role="menuitem"]:not([disabled])',
     { deferInitialFocus: true, focusOptions: { preventScroll: true } },
   );
-  useDialogFocus(detailsTarget !== null, detailsDialogRef, closeDetails);
+  useDialogFocus(
+    detailsTarget !== null && viewer === null,
+    detailsDialogRef,
+    closeDetails,
+    undefined,
+    { deferInitialFocus: true },
+  );
   useDialogFocus(
     headerMenu,
     headerDialogRef,
@@ -1073,6 +1090,10 @@ export function ChatScreen({
   );
   useMenuKeyboard(headerMenu, headerMenuListRef);
   useMenuKeyboard(attachMenu, attachMenuListRef, closeAttachMenu);
+
+  useEffect(() => {
+    quotePrefetchAttemptedRef.current.clear();
+  }, [address]);
 
   useEffect(() => {
     viewerRef.current = viewer;
@@ -2528,20 +2549,30 @@ export function ChatScreen({
   /** Restores focus to the thumbnail (or its row) after the viewer closes. */
   function restoreViewerFocus(
     entryKey: string | undefined,
-    options: { removed?: boolean } = {},
+    options: { removed?: boolean; preferTrigger?: boolean } = {},
   ) {
+    const preferTrigger =
+      options.preferTrigger ?? viewerReturnPreferTriggerRef.current;
+    viewerReturnPreferTriggerRef.current = false;
     const row = entryKey
       ? document.getElementById(messageDomId(entryKey))
       : null;
-    const thumbnail =
-      row?.querySelector<HTMLElement>(".media-bubble-image") ??
-      viewerReturnRef.current;
+    const rowThumbnail =
+      row?.querySelector<HTMLElement>(".media-bubble-image") ?? null;
+    const trigger = viewerReturnRef.current;
+    const candidates = preferTrigger
+      ? [trigger, rowThumbnail]
+      : [rowThumbnail, trigger];
     requestAnimationFrame(() => {
-      if (thumbnail?.isConnected) {
-        thumbnail.focus();
-        return;
+      for (const candidate of candidates) {
+        if (candidate?.isConnected) {
+          candidate.focus();
+          return;
+        }
       }
-      if (!options.removed) {
+      const triggerDisconnected =
+        preferTrigger && (trigger === null || !trigger.isConnected);
+      if (!options.removed && !triggerDisconnected) {
         return;
       }
       // The expiry removed the trigger row before the frame ran. Move focus to
@@ -2656,6 +2687,12 @@ export function ChatScreen({
     );
   }
 
+  function quoteSeedFor(message: Message): LocalMediaSeed | undefined {
+    return staleSeeds.has(message.id)
+      ? undefined
+      : localMedia.current.get(message.id);
+  }
+
   function focusRevealedRow(messageId: string) {
     requestAnimationFrame(() => {
       const row = document.getElementById(messageDomId(messageId));
@@ -2740,14 +2777,118 @@ export function ChatScreen({
    * The one entry point for opening the viewer. A click leaked by a closing
    * viewer must not reopen an image underneath, whichever bubble it hits.
    */
-  function openViewerEntries(entries: ViewerEntry[], index: number): boolean {
+  function openViewerEntries(
+    entries: ViewerEntry[],
+    index: number,
+    options: {
+      trigger?: HTMLElement | null;
+      preferTriggerReturn?: boolean;
+    } = {},
+  ): boolean {
     if (Date.now() - viewerClosedAt.current < VIEWER_CLOSE_OPEN_GUARD_MS) {
       return false;
     }
     const active = document.activeElement;
-    viewerReturnRef.current = active instanceof HTMLElement ? active : null;
+    viewerReturnRef.current =
+      options.trigger ?? (active instanceof HTMLElement ? active : null);
+    viewerReturnPreferTriggerRef.current = options.preferTriggerReturn === true;
     setViewer({ entries, index: index < 0 ? 0 : index });
     return true;
+  }
+
+  function prefetchQuoteThumb(
+    target: Message | undefined,
+    revealed: boolean,
+  ) {
+    if (!media || phase !== "ready" || !target) {
+      return;
+    }
+    const attachment = quoteImageTarget(target, revealed);
+    if (!attachment) {
+      return;
+    }
+    if (quotePrefetchAttemptedRef.current.has(target.id)) {
+      return;
+    }
+    const thumb = resolveQuoteThumb(
+      target,
+      downloads,
+      quoteSeedFor(target),
+      revealed,
+    );
+    if (thumb?.state !== "placeholder") {
+      return;
+    }
+    quotePrefetchAttemptedRef.current.add(target.id);
+    startDownload(
+      attachment.previewMediaId ?? attachment.mediaId,
+      target.direction === "in" ? "ack" : "view",
+      true,
+    );
+  }
+
+  function openQuoteImage(
+    target: Message,
+    attachment: MessageAttachment,
+    previewUrl: string,
+    trigger: HTMLElement | null,
+  ) {
+    if (pressSuppressed()) {
+      return;
+    }
+    const entries = buildViewerEntries(
+      messages.map(effectiveMessageForViewer),
+      (item, itemAttachment) => {
+        const url = viewerEntryUrl(item, itemAttachment);
+        if (url !== null) {
+          return url;
+        }
+        return item.id === target.id ? previewUrl : null;
+      },
+      (item) => item.direction === "in",
+    );
+    const index = entries.findIndex((entry) => entry.key === target.id);
+    if (index < 0) {
+      return;
+    }
+    if (
+      !openViewerEntries(entries, index, {
+        preferTriggerReturn: true,
+        trigger,
+      })
+    ) {
+      return;
+    }
+    if (downloads[attachment.mediaId]?.phase !== "ready") {
+      startDownload(
+        attachment.mediaId,
+        target.direction === "in" ? "ack" : "view",
+      );
+    }
+  }
+
+  function openQuoteThumb(
+    target: Message | undefined,
+    trigger: HTMLElement | null,
+  ) {
+    if (!target) {
+      return;
+    }
+    const revealed = quoteTargetRevealed(target);
+    const attachment = quoteImageTarget(target, revealed);
+    if (!attachment) {
+      return;
+    }
+    const thumb = resolveQuoteThumb(
+      target,
+      downloads,
+      quoteSeedFor(target),
+      revealed,
+    );
+    if (thumb?.state !== "ready") {
+      return;
+    }
+    openQuoteImage(target, attachment, thumb.url, trigger);
   }
 
   /** Opens the full-screen viewer, fetching the original when needed. */
@@ -2849,6 +2990,13 @@ export function ChatScreen({
     () =>
       platform.subscribeBackButton(() => {
         // Overlays close first; the chat only leaves after them.
+        if (viewerRef.current) {
+          const entry = viewerRef.current.entries[viewerRef.current.index];
+          viewerClosedAt.current = Date.now();
+          setViewer(null);
+          restoreViewerFocus(entry?.key);
+          return true;
+        }
         if (detailsTargetRef.current) {
           closeDetails();
           return true;
@@ -2877,13 +3025,6 @@ export function ChatScreen({
         }
         if (headerMenuRef.current) {
           closeHeaderMenu();
-          return true;
-        }
-        if (viewerRef.current) {
-          const entry = viewerRef.current.entries[viewerRef.current.index];
-          viewerClosedAt.current = Date.now();
-          setViewer(null);
-          restoreViewerFocus(entry?.key);
           return true;
         }
         if (mediaFlowRef.current.phase === "preview") {
@@ -4751,6 +4892,34 @@ export function ChatScreen({
       : "";
   const replySummary =
     replyTarget && replyTargetAvailable ? quoteSummary(replyTarget, t) : "";
+  const replyThumb =
+    replyTarget && replyTargetAvailable
+      ? resolveQuoteThumb(
+          replyTarget,
+          downloads,
+          quoteSeedFor(replyTarget),
+          quoteTargetRevealed(replyTarget),
+        )
+      : null;
+  useEffect(() => {
+    if (
+      !replyTarget ||
+      !replyTargetAvailable ||
+      detailsTarget !== null
+    ) {
+      return;
+    }
+    prefetchQuoteThumb(replyTarget, quoteTargetRevealed(replyTarget));
+    // The reply target, details overlay and download state drive the one-shot prefetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    replyTargetId,
+    replyTargetAvailable,
+    replyThumb?.state,
+    media,
+    phase,
+    detailsTarget,
+  ]);
   const messageMenuStyle: CSSProperties | undefined = menuLayout
     ? ({
         top: menuLayout.top,
@@ -5105,6 +5274,18 @@ export function ChatScreen({
                       const seed = staleSeeds.has(message.id)
                         ? undefined
                         : localMedia.current.get(message.id);
+                      const quoteTarget = body?.replyTo
+                        ? messageMap.get(body.replyTo)
+                        : undefined;
+                      const quoteRevealed = quoteTarget
+                        ? quoteTargetRevealed(quoteTarget)
+                        : false;
+                      const quoteThumb = resolveQuoteThumb(
+                        quoteTarget,
+                        downloads,
+                        quoteTarget ? quoteSeedFor(quoteTarget) : undefined,
+                        quoteRevealed,
+                      );
                       const isVoiceAttachment = attachment?.kind === "voice";
                       const voicePlayed =
                         !isVoiceAttachment || mine
@@ -5172,10 +5353,19 @@ export function ChatScreen({
                   {body?.replyTo ? (
                     <QuoteBlock
                       replyTo={body.replyTo}
-                      target={messageMap.get(body.replyTo)}
-                      revealed={quoteTargetRevealed(
-                        messageMap.get(body.replyTo),
-                      )}
+                      target={quoteTarget}
+                      revealed={quoteRevealed}
+                      thumb={quoteThumb}
+                      onPreviewThumb={(trigger) =>
+                        openQuoteThumb(quoteTarget, trigger)
+                      }
+                      onThumbVisible={
+                        media &&
+                        phase === "ready" &&
+                        quoteThumb?.state === "placeholder"
+                          ? () => prefetchQuoteThumb(quoteTarget, quoteRevealed)
+                          : undefined
+                      }
                       address={address}
                       peerNote={peerProfile?.note}
                       peerNickname={peerProfile?.nickname}
@@ -5326,80 +5516,99 @@ export function ChatScreen({
                 </div>
               );
             })}
-            {visibleOutboxItems(outboxItems, messages).map((item, index, items) => (
-              <OutboxBubble
-                key={item.id}
-                item={item}
-                showTime={index === items.length - 1}
-                t={t}
-                locale={locale}
-                quoteTarget={
-                  item.replyTo ? messageMap.get(item.replyTo) : undefined
-                }
-                quoteRevealed={
-                  item.replyTo
-                    ? quoteTargetRevealed(messageMap.get(item.replyTo))
-                    : false
-                }
-                address={address}
-                peerNote={peerProfile?.note}
-                peerNickname={peerProfile?.nickname}
-                urlFor={(path) => media?.displayUrl(path) ?? path}
-                retrying={outboxRetrying.has(item.id)}
-                onRetry={(itemId) => void retryOutbox(itemId)}
-                menu={{
-                  expanded:
-                    messageMenuTarget?.kind === "outbox" &&
-                    messageMenuTarget.item.id === item.id,
-                  onPointerDown: (event) => startOutboxPress(item, event),
-                  onPointerMove: moveMessagePress,
-                  onPointerUp: cancelPress,
-                  onPointerCancel: cancelPress,
-                  onPointerLeave: cancelPress,
-                  onContextMenu: (event) => {
-                    event.preventDefault();
-                    openOutboxMenu(item, event.currentTarget);
-                  },
-                  onKeyDown: (event) => {
-                    if (isMessageMenuKey(event)) {
+            {visibleOutboxItems(outboxItems, messages).map((item, index, items) => {
+              const quoteTarget = item.replyTo
+                ? messageMap.get(item.replyTo)
+                : undefined;
+              const quoteRevealed = quoteTarget
+                ? quoteTargetRevealed(quoteTarget)
+                : false;
+              const quoteThumb = resolveQuoteThumb(
+                quoteTarget,
+                downloads,
+                quoteTarget ? quoteSeedFor(quoteTarget) : undefined,
+                quoteRevealed,
+              );
+              return (
+                <OutboxBubble
+                  key={item.id}
+                  item={item}
+                  showTime={index === items.length - 1}
+                  t={t}
+                  locale={locale}
+                  quoteTarget={quoteTarget}
+                  quoteRevealed={quoteRevealed}
+                  quoteThumb={quoteThumb}
+                  onQuotePreview={(trigger) =>
+                    openQuoteThumb(quoteTarget, trigger)
+                  }
+                  onQuoteVisible={
+                    media &&
+                    phase === "ready" &&
+                    quoteThumb?.state === "placeholder"
+                      ? () => prefetchQuoteThumb(quoteTarget, quoteRevealed)
+                      : undefined
+                  }
+                  address={address}
+                  peerNote={peerProfile?.note}
+                  peerNickname={peerProfile?.nickname}
+                  urlFor={(path) => media?.displayUrl(path) ?? path}
+                  retrying={outboxRetrying.has(item.id)}
+                  onRetry={(itemId) => void retryOutbox(itemId)}
+                  menu={{
+                    expanded:
+                      messageMenuTarget?.kind === "outbox" &&
+                      messageMenuTarget.item.id === item.id,
+                    onPointerDown: (event) => startOutboxPress(item, event),
+                    onPointerMove: moveMessagePress,
+                    onPointerUp: cancelPress,
+                    onPointerCancel: cancelPress,
+                    onPointerLeave: cancelPress,
+                    onContextMenu: (event) => {
                       event.preventDefault();
                       openOutboxMenu(item, event.currentTarget);
+                    },
+                    onKeyDown: (event) => {
+                      if (isMessageMenuKey(event)) {
+                        event.preventDefault();
+                        openOutboxMenu(item, event.currentTarget);
+                      }
+                    },
+                  }}
+                  renderText={(text) => (
+                    <MessageText
+                      text={text}
+                      core={core}
+                      validation={addressValidation}
+                      suppressClick={pressSuppressed}
+                      onOpenLink={openLinkSheet}
+                    />
+                  )}
+                  onOpenImage={(entry) => {
+                    // A long press opens the menu; the click that follows must
+                    // not also open the viewer underneath it.
+                    if (pressSuppressed()) {
+                      return;
                     }
-                  },
-                }}
-                renderText={(text) => (
-                  <MessageText
-                    text={text}
-                    core={core}
-                    validation={addressValidation}
-                    suppressClick={pressSuppressed}
-                    onOpenLink={openLinkSheet}
-                  />
-                )}
-                onOpenImage={(entry) => {
-                  // A long press opens the menu; the click that follows must
-                  // not also open the viewer underneath it.
-                  if (pressSuppressed()) {
-                    return;
-                  }
-                  const path = entry.previewPath ?? entry.source?.path;
-                  if (!path) {
-                    return;
-                  }
-                  openViewerEntries(
-                    [
-                      {
-                        key: `outbox:${item.id}`,
-                        mediaId: entry.mediaId ?? "",
-                        url: media?.displayUrl(path) ?? path,
-                        retryable: false,
-                      },
-                    ],
-                    0,
-                  );
-                }}
-              />
-            ))}
+                    const path = entry.previewPath ?? entry.source?.path;
+                    if (!path) {
+                      return;
+                    }
+                    openViewerEntries(
+                      [
+                        {
+                          key: `outbox:${item.id}`,
+                          mediaId: entry.mediaId ?? "",
+                          url: media?.displayUrl(path) ?? path,
+                          retryable: false,
+                        },
+                      ],
+                      0,
+                    );
+                  }}
+                />
+              );
+            })}
               </div>
             </div>
             {newMessages ? (
@@ -5703,6 +5912,27 @@ export function ChatScreen({
                 role="group"
               >
                 <span className="composer-reply-bar" aria-hidden="true" />
+                {replyTargetAvailable && replyThumb ? (
+                  replyThumb.state === "ready" ? (
+                    <button
+                      type="button"
+                      className="composer-reply-thumb"
+                      aria-label={t.chat.quotePhotoPreview}
+                      onClick={(event) =>
+                        openQuoteThumb(replyTarget, event.currentTarget)
+                      }
+                    >
+                      <img src={replyThumb.url} alt="" />
+                    </button>
+                  ) : (
+                    <span
+                      className="composer-reply-thumb placeholder"
+                      aria-hidden="true"
+                    >
+                      <QuotePhotoIcon />
+                    </span>
+                  )
+                ) : null}
                 <div className="composer-reply-copy">
                   {replyTargetAvailable ? (
                     <span className="composer-reply-sender">{replySender}</span>
@@ -5987,6 +6217,10 @@ export function ChatScreen({
           toast={messageToast}
           quoteTarget={detailsQuoteTarget}
           quoteRevealed={detailsQuoteRevealed}
+          quoteThumb={detailsQuoteThumb}
+          onQuotePreview={(trigger) =>
+            openQuoteThumb(detailsQuoteTarget, trigger)
+          }
           onBack={() => closeDetails()}
           onReply={() => {
             if (detailsMessage) {

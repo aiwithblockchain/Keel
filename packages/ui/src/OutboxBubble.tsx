@@ -12,7 +12,7 @@ import type { Strings } from "./i18n.ts";
 import { formatVoiceDuration, mediaBubbleWidth } from "./media.ts";
 import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import { outboxBubbleModel, visibleOutboxItems } from "./outbox.ts";
-import { QuoteBlock } from "./QuoteBlock.tsx";
+import { QuoteBlock, type QuoteThumb } from "./QuoteBlock.tsx";
 import type { OutboxItem } from "./sendQueue.ts";
 
 export { visibleOutboxItems };
@@ -49,6 +49,9 @@ export function OutboxBubble({
   menu,
   quoteTarget,
   quoteRevealed,
+  quoteThumb,
+  onQuotePreview,
+  onQuoteVisible,
   address,
   peerNote,
   peerNickname,
@@ -69,6 +72,9 @@ export function OutboxBubble({
   /** Resolved reply target from the loaded conversation map, if any. */
   quoteTarget?: Message;
   quoteRevealed?: boolean;
+  quoteThumb?: QuoteThumb | null;
+  onQuotePreview?: (trigger: HTMLElement) => void;
+  onQuoteVisible?: () => void;
   address?: string;
   peerNote?: string;
   peerNickname?: string;
@@ -129,6 +135,9 @@ export function OutboxBubble({
             replyTo={item.replyTo}
             target={quoteTarget}
             revealed={quoteRevealed}
+            thumb={quoteThumb}
+            onPreviewThumb={onQuotePreview}
+            onThumbVisible={onQuoteVisible}
             address={address ?? item.to}
             peerNote={peerNote}
             peerNickname={peerNickname}

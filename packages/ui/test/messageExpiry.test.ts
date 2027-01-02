@@ -319,8 +319,16 @@ test("ChatScreen fallback closes voice and viewer when the refreshed list drops 
   const restoreStart = chat.indexOf("function restoreViewerFocus(");
   const restoreEnd = chat.indexOf("// Long press (touch/pen)", restoreStart);
   const restore = chat.slice(restoreStart, restoreEnd);
-  assert.match(restore, /options: \{ removed\?: boolean \} = \{\}/);
-  assert.match(restore, /if \(!options\.removed\) \{\s*return;\s*\}/);
+  assert.match(
+    restore,
+    /options: \{ removed\?: boolean; preferTrigger\?: boolean \} = \{\}/,
+  );
+  assert.match(restore, /const preferTrigger =/);
+  assert.match(restore, /const candidates = preferTrigger/);
+  assert.match(
+    restore,
+    /if \(!options\.removed && !triggerDisconnected\) \{\s*return;\s*\}/,
+  );
   assert.match(restore, /if \(active && active !== document\.body\) \{\s*return;\s*\}/);
   assert.match(restore, /draftRef\.current/);
   assert.match(restore, /headerButtonRef\.current/);

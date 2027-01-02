@@ -29,7 +29,12 @@ import {
 } from "./media.ts";
 import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import { BackIcon, CopyIcon } from "./NavIcons.tsx";
-import { QuoteBlock, ReplyIcon, canReply } from "./QuoteBlock.tsx";
+import {
+  QuoteBlock,
+  ReplyIcon,
+  canReply,
+  type QuoteThumb,
+} from "./QuoteBlock.tsx";
 import type { VaultCoreClient } from "./types.ts";
 
 export interface MessageDetailsProps {
@@ -49,6 +54,8 @@ export interface MessageDetailsProps {
   toast: string;
   quoteTarget?: Message;
   quoteRevealed?: boolean;
+  quoteThumb?: QuoteThumb | null;
+  onQuotePreview?: (trigger: HTMLElement) => void;
   onBack: () => void;
   onReply: () => void;
   onCopy: () => void;
@@ -113,6 +120,8 @@ function DetailsBubble({
   peerNickname,
   quoteTarget,
   quoteRevealed,
+  quoteThumb,
+  onQuotePreview,
   t,
   locale,
   core,
@@ -126,6 +135,8 @@ function DetailsBubble({
   peerNickname?: string;
   quoteTarget?: Message;
   quoteRevealed?: boolean;
+  quoteThumb?: QuoteThumb | null;
+  onQuotePreview?: (trigger: HTMLElement) => void;
   t: Strings;
   locale: string;
   core: Pick<VaultCoreClient, "messageReveal">;
@@ -215,6 +226,8 @@ function DetailsBubble({
                   replyTo={replyTo}
                   target={quoteTarget}
                   revealed={quoteRevealed}
+                  thumb={quoteThumb}
+                  onPreviewThumb={onQuotePreview}
                   address={address}
                   peerNote={peerNote}
                   peerNickname={peerNickname}
@@ -327,6 +340,8 @@ export function MessageDetails({
   toast,
   quoteTarget,
   quoteRevealed,
+  quoteThumb,
+  onQuotePreview,
   onBack,
   onReply,
   onCopy,
@@ -383,6 +398,8 @@ export function MessageDetails({
           peerNickname={peerNickname}
           quoteTarget={quoteTarget}
           quoteRevealed={quoteRevealed}
+          quoteThumb={quoteThumb}
+          onQuotePreview={onQuotePreview}
           t={t}
           locale={locale}
           core={core}

@@ -63,10 +63,10 @@ test("the outbox bubble uses the shared bubble width helper", () => {
 test("sent image-only bubbles sit directly on the thread background", () => {
   // Committed rows wrap the media behind the VisibleMedia element and outbox
   // bubbles put it directly under .msg; the descendant match covers both. A
-  // captioned image keeps the bubble so its text stays readable.
+  // captioned or quoted image keeps the bubble so its text stays readable.
   assert.match(
     styles,
-    /\.msg\.me:has\(\.msg-media\):not\(:has\(> \.msg-caption\)\):not\(:has\(> \.msg-quote\)\) \{[^}]*padding: 0;[^}]*background: transparent;/,
+    /\.msg\.me:has\(\.msg-media\):not\(:has\(> \.msg-caption\)\):not\(:has\(\.msg-quote\)\) \{[^}]*padding: 0;[^}]*background: transparent;/,
   );
 });
 

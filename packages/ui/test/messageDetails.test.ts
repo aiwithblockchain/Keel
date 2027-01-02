@@ -111,7 +111,30 @@ test("opening and closing details records focus and cleans state", () => {
   assert.match(close, /const returnTo = detailsReturnRef\.current;/);
   assert.match(close, /returnTo instanceof HTMLElement &&\s*returnTo\.isConnected/);
   assert.match(close, /returnTo\.focus\(\{ preventScroll: true \}\);/);
-  assert.match(chat, /useDialogFocus\(detailsTarget !== null, detailsDialogRef, closeDetails\);/);
+  assert.match(
+    chat,
+    /useDialogFocus\(\s*detailsTarget !== null && viewer === null,\s*detailsDialogRef,\s*closeDetails,\s*undefined,\s*\{ deferInitialFocus: true \},\s*\);/,
+  );
+  // Closing a viewer opened from a details quote thumbnail must leave focus on
+  // that thumbnail: restoreViewerFocus's frame runs before the deferred details
+  // focus frame, which then sees focus already inside the dialog and skips.
+  const detailsFocusCall = chat.slice(
+    chat.indexOf("useDialogFocus(\n    detailsTarget !== null && viewer === null"),
+    chat.indexOf(");", chat.indexOf("useDialogFocus(\n    detailsTarget !== null && viewer === null")) + 2,
+  );
+  assert.match(detailsFocusCall, /deferInitialFocus: true/);
+  const restoreViewer = chat.slice(
+    chat.indexOf("function restoreViewerFocus("),
+    chat.indexOf("function startLongPress("),
+  );
+  assert.match(
+    restoreViewer,
+    /const candidates = preferTrigger\s*\? \[trigger, rowThumbnail\]\s*: \[rowThumbnail, trigger\]/,
+  );
+  assert.match(
+    restoreViewer,
+    /for \(const candidate of candidates\) \{\s*if \(candidate\?\.isConnected\) \{\s*candidate\.focus\(\);/,
+  );
   assert.match(
     chat,
     /useEffect\(\(\) => \{\s*detailsTargetRef\.current = detailsTarget;\s*\}, \[detailsTarget\]\);/,
@@ -681,14 +704,16 @@ test("Escape closes details and restores focus to the original bubble", async ()
   }
 });
 
-test("backRouter prioritizes details and falls through to chat pop after close", async () => {
+test("backRouter gives viewer priority over details and falls through to chat pop after close", async () => {
   const backStart = chat.indexOf("platform.subscribeBackButton(() => {");
   const backEnd = chat.indexOf("onBackRef.current();", backStart);
   assert.ok(backStart >= 0 && backEnd > backStart);
   const backBody = chat.slice(backStart, backEnd);
+  const viewerAt = backBody.indexOf("if (viewerRef.current)");
   const detailsAt = backBody.indexOf("if (detailsTargetRef.current)");
   const linkAt = backBody.indexOf("if (linkTargetRef.current)");
-  assert.ok(detailsAt >= 0, "details back branch missing");
+  assert.ok(viewerAt >= 0, "viewer back branch missing");
+  assert.ok(detailsAt > viewerAt, "viewer must precede details back branch");
   assert.ok(linkAt > detailsAt, "details must precede other overlay back branches");
   assert.match(
     backBody.slice(detailsAt, linkAt),

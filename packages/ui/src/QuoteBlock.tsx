@@ -1,10 +1,22 @@
+import { useEffect, useRef } from "react";
+
 import {
   isKnownMessageKind,
   type Message,
+  type MessageAttachment,
 } from "@keel/contracts";
 
 import { peerDisplayTitle } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
+import {
+  viewWithLocalCopy,
+  type LocalMediaSeed,
+  type MediaDownloadState,
+} from "./media.ts";
+
+export type QuoteThumb =
+  | { state: "ready"; url: string }
+  | { state: "placeholder" };
 
 export interface QuoteBlockProps {
   /** Target message id; the block renders nothing without one. */
@@ -16,6 +28,12 @@ export interface QuoteBlockProps {
   address: string;
   peerNote?: string;
   peerNickname?: string;
+  /** Resolved thumbnail state for an image target; null/omitted keeps the text-only DOM. */
+  thumb?: QuoteThumb | null;
+  /** Click handler for a ready thumbnail; receives the button element as the focus trigger. */
+  onPreviewThumb?: (trigger: HTMLElement) => void;
+  /** Called once when a placeholder thumbnail first becomes visible. */
+  onThumbVisible?: () => void;
   t: Strings;
 }
 
@@ -52,6 +70,54 @@ export function quoteTargetAvailable(
     return true;
   }
   return collapseQuoteText(target.text ?? "").length > 0;
+}
+
+/** First attachment when the revealed, usable target is an image message. */
+export function quoteImageTarget(
+  target: Message | undefined,
+  revealed = target ? target.sealed !== true : false,
+): MessageAttachment | undefined {
+  if (!target || !revealed) {
+    return undefined;
+  }
+  if (target.status === "expired" || target.undecodable === true) {
+    return undefined;
+  }
+  if (!isKnownMessageKind(target.kind ?? "text")) {
+    return undefined;
+  }
+  if ((target.kind ?? "text") !== "media") {
+    return undefined;
+  }
+  const attachment = target.attachments?.[0];
+  return attachment?.kind === "image" ? attachment : undefined;
+}
+
+/** Resolve the quoted image thumbnail from existing media downloads and local seed. */
+export function resolveQuoteThumb(
+  target: Message | undefined,
+  downloads: Record<string, MediaDownloadState>,
+  seed?: LocalMediaSeed,
+  revealed?: boolean,
+): QuoteThumb | null {
+  const attachment = quoteImageTarget(target, revealed);
+  if (!attachment) {
+    return null;
+  }
+  const previewId = attachment.previewMediaId ?? attachment.mediaId;
+  const preview = downloads[previewId];
+  if (preview?.phase === "ready") {
+    return { state: "ready", url: preview.url };
+  }
+  const original = downloads[attachment.mediaId];
+  if (original?.phase === "ready") {
+    return { state: "ready", url: original.url };
+  }
+  const seeded = viewWithLocalCopy(preview, seed);
+  if (seeded?.phase === "ready") {
+    return { state: "ready", url: seeded.url };
+  }
+  return { state: "placeholder" };
 }
 
 /** One-line quote summary: text body, or media label plus non-empty caption. */
@@ -99,9 +165,29 @@ export function ReplyIcon() {
   );
 }
 
+export function QuotePhotoIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <circle cx="8.5" cy="9.5" r="1.5" />
+      <path d="m4 17 5-5 4 4 2.5-2.5L20 17" />
+    </svg>
+  );
+}
+
 /**
  * Read-only quote of a replied-to message. Inert by design: no tab stop,
- * click, keyboard handler or button role; unavailable targets show only the
+ * click, keyboard handler or button role on the blockquote; only a ready
+ * image thumbnail button is focusable. Unavailable targets show only the
  * neutral placeholder.
  */
 export function QuoteBlock({
@@ -111,31 +197,92 @@ export function QuoteBlock({
   address,
   peerNote,
   peerNickname,
+  thumb,
+  onPreviewThumb,
+  onThumbVisible,
   t,
 }: QuoteBlockProps) {
-  if (!replyTo) {
-    return null;
-  }
+  const quoteRef = useRef<HTMLQuoteElement | null>(null);
+  const onThumbVisibleRef = useRef(onThumbVisible);
+  onThumbVisibleRef.current = onThumbVisible;
   const summary = target ? quoteSummary(target, t) : "";
   const isRevealed = revealed ?? (target ? target.sealed !== true : false);
   const available =
-    quoteTargetAvailable(target, isRevealed) && summary.length > 0;
+    Boolean(replyTo) &&
+    quoteTargetAvailable(target, isRevealed) &&
+    summary.length > 0;
   const sender =
     available && target
       ? quoteSender(target, address, peerNote, peerNickname, t)
       : "";
+  const imageAttachment =
+    available && target ? quoteImageTarget(target, isRevealed) : undefined;
+  const imageThumb = imageAttachment && thumb ? thumb : null;
+  const thumbState = imageThumb?.state ?? null;
+  const hasThumbCallback = Boolean(onThumbVisible);
+  useEffect(() => {
+    if (thumbState !== "placeholder" || !hasThumbCallback) {
+      return;
+    }
+    const node = quoteRef.current;
+    if (!node) {
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      onThumbVisibleRef.current?.();
+      return;
+    }
+    let fired = false;
+    const observer = new IntersectionObserver((entries) => {
+      if (fired || !entries.some((entry) => entry.isIntersecting)) {
+        return;
+      }
+      fired = true;
+      observer.disconnect();
+      onThumbVisibleRef.current?.();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [thumbState, hasThumbCallback]);
+  if (!replyTo) {
+    return null;
+  }
   const ariaLabel = available
     ? t.chat.quoteFrom(sender)
     : t.chat.replyUnavailable;
   return (
     <blockquote
+      ref={quoteRef}
       className={`msg-quote${available ? "" : " unavailable"}`}
       aria-label={ariaLabel}
     >
       {available ? (
         <>
           <span className="msg-quote-sender">{sender}</span>
-          <span className="msg-quote-text">{summary}</span>
+          {imageThumb ? (
+            <span className="msg-quote-body">
+              {imageThumb.state === "ready" && onPreviewThumb ? (
+                <button
+                  type="button"
+                  className="msg-quote-thumb"
+                  aria-label={t.chat.quotePhotoPreview}
+                  onClick={(event) => onPreviewThumb(event.currentTarget)}
+                >
+                  <img src={imageThumb.url} alt="" />
+                </button>
+              ) : (
+                <span
+                  className="msg-quote-thumb placeholder"
+                  aria-hidden="true"
+                >
+                  <QuotePhotoIcon />
+                </span>
+              )}
+              <span className="msg-quote-text">{summary}</span>
+            </span>
+          ) : (
+            <span className="msg-quote-text">{summary}</span>
+          )}
         </>
       ) : (
         <span className="msg-quote-text">{t.chat.replyUnavailable}</span>

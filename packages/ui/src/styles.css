@@ -3892,7 +3892,7 @@ button.perm-row:focus-visible {
 /* Sent image-only bubbles sit directly on the thread background: no bubble
    fill or padding around the photo (captions keep the bubble for contrast).
    `.msg-media` can sit behind the VisibleMedia wrapper, so match descendants. */
-.msg.me:has(.msg-media):not(:has(> .msg-caption)):not(:has(> .msg-quote)) {
+.msg.me:has(.msg-media):not(:has(> .msg-caption)):not(:has(.msg-quote)) {
   padding: 0;
   background: transparent;
 }
@@ -9625,6 +9625,57 @@ html:not(.keel-native-nav-visible)
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+.msg-quote-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.msg-quote-body .msg-quote-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.msg-quote-thumb {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-sizing: border-box;
+  cursor: zoom-in;
+}
+.msg-quote-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.msg-quote-thumb svg {
+  width: 20px;
+  height: 20px;
+}
+.msg-quote-thumb.placeholder {
+  cursor: default;
+}
+button.msg-quote-thumb:active {
+  opacity: 0.82;
+}
+.msg-quote-thumb:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  button.msg-quote-thumb:hover {
+    border-color: var(--line-strong);
+  }
+}
 .msg-quote.unavailable {
   border-left-color: var(--line-strong);
 }
@@ -9643,6 +9694,19 @@ html:not(.keel-native-nav-visible)
 }
 .msg.me .msg-quote.unavailable .msg-quote-text {
   color: color-mix(in srgb, var(--on-accent) 72%, transparent);
+}
+.msg.me .msg-quote-thumb {
+  border-color: color-mix(in srgb, var(--on-accent) 18%, transparent);
+  background: color-mix(in srgb, var(--on-accent) 10%, transparent);
+  color: color-mix(in srgb, var(--on-accent) 72%, transparent);
+}
+.msg.me .msg-quote-thumb:focus-visible {
+  outline-color: var(--on-accent);
+}
+@media (hover: hover) {
+  .msg.me button.msg-quote-thumb:hover {
+    border-color: color-mix(in srgb, var(--on-accent) 30%, transparent);
+  }
 }
 
 /* Composer reply bar (stage C): above the input row, full width. */
@@ -9668,6 +9732,48 @@ html:not(.keel-native-nav-visible)
 }
 .composer-reply.unavailable .composer-reply-bar {
   background: var(--line-strong);
+}
+.composer-reply-thumb {
+  flex: none;
+  align-self: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-sizing: border-box;
+  cursor: zoom-in;
+}
+.composer-reply-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.composer-reply-thumb svg {
+  width: 20px;
+  height: 20px;
+}
+.composer-reply-thumb.placeholder {
+  cursor: default;
+}
+button.composer-reply-thumb:active {
+  opacity: 0.82;
+}
+.composer-reply-thumb:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  button.composer-reply-thumb:hover {
+    border-color: var(--line-strong);
+  }
 }
 .composer-reply-copy {
   flex: 1;
@@ -9730,9 +9836,15 @@ html:not(.keel-native-nav-visible)
 :root[data-theme="light"] .composer-reply {
   background: var(--surface-2);
 }
+:root[data-theme="light"] .composer-reply-thumb {
+  background: var(--surface);
+}
 @media (prefers-color-scheme: light) {
   :root[data-appearance="on"]:not([data-theme]) .composer-reply {
     background: var(--surface-2);
+  }
+  :root[data-appearance="on"]:not([data-theme]) .composer-reply-thumb {
+    background: var(--surface);
   }
 }
 
