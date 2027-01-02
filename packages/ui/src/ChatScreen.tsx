@@ -741,11 +741,12 @@ export function ChatScreen({
     : undefined;
   const detailsQuoteRevealed = quoteTargetRevealed(detailsQuoteTarget);
 
-  // D36: every chat modal/overlay, the MediaViewer and active voice recording
-  // disable the native edge gesture. The back handler still closes overlays
-  // first if a stale popstate races with opening one.
+  // D36: chat modals/overlays, the MediaViewer and active voice recording
+  // disable the native edge gesture. Message details deliberately stays
+  // unblocked: the back handler's highest-priority details branch closes
+  // details and restores focus first, then the next swipe pops the chat. The
+  // remaining overlays close first if a stale popstate races with opening one.
   const edgeSwipeBlocked =
-    detailsTarget !== null ||
     linkTarget !== null ||
     contactOpen ||
     reportTarget !== null ||

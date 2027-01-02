@@ -95,7 +95,8 @@ const HEADER_SELECTOR =
 // Fixed web layers that own the whole screen; native bars must not paint on
 // top of them (the underlying page chrome would also be out of view).
 const OVERLAY_SELECTOR =
-  ".lock-block, .scan-screen, .export-screen, .viewer, .sheet-wrap, .dialog-wrap";
+  ".lock-block, .scan-screen, .export-screen, .viewer, .sheet-wrap, .dialog-wrap, " +
+  ".detail-page";
 
 function isNativeActionId(value: unknown): value is NativeActionId {
   return (

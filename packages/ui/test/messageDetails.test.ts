@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { transform } from "esbuild";
+
+import { createBackRouter } from "../src/backRouter.ts";
 import { formatMessageDetailsTime } from "../src/chats.ts";
+import { installDialogFocus } from "../src/dialogFocus.ts";
 import { STRINGS } from "../src/i18n.ts";
 import { formatReportTime } from "../src/reportText.ts";
 
@@ -111,10 +115,6 @@ test("opening and closing details records focus and cleans state", () => {
   assert.match(
     chat,
     /useEffect\(\(\) => \{\s*detailsTargetRef\.current = detailsTarget;\s*\}, \[detailsTarget\]\);/,
-  );
-  assert.match(
-    chat,
-    /const edgeSwipeBlocked =\s*detailsTarget !== null \|\|/,
   );
   const back = chat.slice(
     chat.indexOf("platform.subscribeBackButton(() => {"),
@@ -302,4 +302,422 @@ test("details styles cover overlay, wrapping, touch targets and dark/light token
   assert.match(alert, /color: var\(--danger-ink\)/);
   assert.match(styles, /^\.ob-toast\.detail \{\s*bottom: 24px;\s*\}/m);
   assert.match(styles, /^\.detail-media-placeholder \{[^}]*min-height: 96px;/m);
+});
+
+// ---------------------------------------------------------------------------
+// Behavior tests: execute the actual edge-swipe expression and details
+// close/reply functions from ChatScreen, plus the shared back router and
+// dialog focus implementations.
+// ---------------------------------------------------------------------------
+
+function extractFunction(sourceText: string, signature: string): string {
+  const start = sourceText.indexOf(signature);
+  assert.ok(start >= 0, `missing ${signature}`);
+  const bodyMarker = sourceText.indexOf(") {", start);
+  assert.ok(bodyMarker >= 0, `missing body for ${signature}`);
+  let depth = 0;
+  for (let index = bodyMarker + 2; index < sourceText.length; index += 1) {
+    const char = sourceText[index];
+    if (char === "{") {
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return sourceText.slice(start, index + 1);
+      }
+    }
+  }
+  return assert.fail(`unterminated ${signature}`);
+}
+
+const EDGE_BLOCKER_NAMES = [
+  "detailsTarget",
+  "linkTarget",
+  "contactOpen",
+  "reportTarget",
+  "blockConfirm",
+  "messageMenuTarget",
+  "headerMenu",
+  "attachMenu",
+  "photoPickerOpen",
+  "viewer",
+  "paywallOpen",
+  "recording",
+  "recordStarting",
+  "pickingImages",
+  "mediaFlow",
+] as const;
+
+function evaluateEdgeSwipeBlocked(state: Record<string, unknown>): boolean {
+  const marker = "const edgeSwipeBlocked =";
+  const start = chat.indexOf(marker);
+  assert.ok(start >= 0, "edgeSwipeBlocked is missing");
+  const expressionStart = start + marker.length;
+  const end = chat.indexOf(";", expressionStart);
+  assert.ok(end > expressionStart, "edgeSwipeBlocked is unterminated");
+  const expression = chat.slice(expressionStart, end);
+  const evaluate = new Function(
+    ...EDGE_BLOCKER_NAMES,
+    `return Boolean(${expression});`,
+  ) as (...values: unknown[]) => boolean;
+  return evaluate(...EDGE_BLOCKER_NAMES.map((name) => state[name]));
+}
+
+test("details open does not block edge swipe while other overlays still do", () => {
+  const idle = {
+    // Details are open: the edge swipe must now go to the details back router.
+    detailsTarget: { id: "m1" },
+    linkTarget: null,
+    contactOpen: false,
+    reportTarget: null,
+    blockConfirm: false,
+    messageMenuTarget: null,
+    headerMenu: false,
+    attachMenu: false,
+    photoPickerOpen: false,
+    viewer: null,
+    paywallOpen: false,
+    recording: null,
+    recordStarting: false,
+    pickingImages: false,
+    mediaFlow: { phase: "idle" },
+  };
+  assert.equal(evaluateEdgeSwipeBlocked(idle), false);
+
+  const blockers: Record<string, unknown> = {
+    linkTarget: { kind: "url" },
+    contactOpen: true,
+    reportTarget: { peer: "kl1peer" },
+    blockConfirm: true,
+    messageMenuTarget: { kind: "message" },
+    headerMenu: true,
+    attachMenu: true,
+    photoPickerOpen: true,
+    viewer: { entries: [], index: 0 },
+    paywallOpen: true,
+    recording: { startedAt: 1 },
+    recordStarting: true,
+    pickingImages: true,
+    mediaFlow: { phase: "picking" },
+  };
+  for (const [key, value] of Object.entries(blockers)) {
+    assert.equal(
+      evaluateEdgeSwipeBlocked({ ...idle, [key]: value }),
+      true,
+      key,
+    );
+  }
+});
+
+class FakeBubble {
+  isConnected = true;
+  readonly focusCalls: Array<FocusOptions | undefined> = [];
+  focus(options?: FocusOptions): void {
+    this.focusCalls.push(options);
+  }
+}
+
+async function loadDetailsActions() {
+  const closeSource = extractFunction(chat, "function closeDetails(");
+  const replySource = extractFunction(
+    chat,
+    "function startReplyFromDetails(",
+  );
+  const compiled = await transform(`${closeSource}\n${replySource}`, {
+    loader: "ts",
+  });
+  const factory = new Function(
+    "detailsTargetRef",
+    "setDetailsTarget",
+    "setCopyError",
+    "detailsReturnRef",
+    "HTMLElement",
+    "canReply",
+    "setReplyTargetId",
+    "draftRef",
+    `${compiled.code}\nreturn { closeDetails, startReplyFromDetails };`,
+  ) as (
+    detailsTargetRef: { current: { id: string } | null },
+    setDetailsTarget: (value: { id: string } | null) => void,
+    setCopyError: (value: string) => void,
+    detailsReturnRef: { current: FakeBubble | null },
+    elementType: typeof FakeBubble,
+    canReply: (message: { status?: string }) => boolean,
+    setReplyTargetId: (value: string | null) => void,
+    draftRef: {
+      current: { focus: (options?: FocusOptions) => void } | null;
+    },
+  ) => {
+    closeDetails: (opts?: { restoreFocus?: boolean }) => void;
+    startReplyFromDetails: (message: {
+      id: string;
+      status?: string;
+    }) => void;
+  };
+  return factory;
+}
+
+async function createDetailsHarness() {
+  const factory = await loadDetailsActions();
+  const events: string[] = [];
+  const bubble = new FakeBubble();
+  const focusBubble = bubble.focus.bind(bubble);
+  bubble.focus = (options?: FocusOptions) => {
+    events.push("focus:bubble");
+    focusBubble(options);
+  };
+  const draft = {
+    focusCalls: [] as Array<FocusOptions | undefined>,
+    focus(options?: FocusOptions) {
+      events.push("focus:draft");
+      this.focusCalls.push(options);
+    },
+  };
+  const detailsTargetRef = {
+    current: { id: "m1" } as { id: string } | null,
+  };
+  const detailsReturnRef = {
+    current: bubble as FakeBubble | null,
+  };
+  const setDetailsTarget = (value: { id: string } | null) => {
+    events.push(`details:${value?.id ?? "null"}`);
+  };
+  const setCopyError = (value: string) => {
+    events.push(`copyError:${value}`);
+  };
+  const setReplyTargetId = (value: string | null) => {
+    events.push(`reply:${value ?? "null"}`);
+  };
+  const canReply = (message: { status?: string }) =>
+    message.status !== "expired";
+  const actions = factory(
+    detailsTargetRef,
+    setDetailsTarget,
+    setCopyError,
+    detailsReturnRef,
+    FakeBubble,
+    canReply,
+    setReplyTargetId,
+    { current: draft },
+  );
+  return {
+    ...actions,
+    events,
+    bubble,
+    draft,
+    detailsTargetRef,
+    detailsReturnRef,
+    setDetailsTarget,
+    setCopyError,
+    setReplyTargetId,
+    canReply,
+  };
+}
+
+test("startReplyFromDetails closes details, sets the reply target and focuses the draft", async () => {
+  const harness = await createDetailsHarness();
+  harness.startReplyFromDetails({ id: "m1", status: "sent" });
+
+  assert.equal(harness.detailsTargetRef.current, null);
+  assert.equal(harness.detailsReturnRef.current, null);
+  assert.deepEqual(harness.bubble.focusCalls, [{ preventScroll: true }]);
+  assert.deepEqual(harness.draft.focusCalls, [undefined]);
+  const order = [
+    harness.events.indexOf("details:null"),
+    harness.events.indexOf("copyError:"),
+    harness.events.indexOf("focus:bubble"),
+    harness.events.indexOf("reply:m1"),
+    harness.events.indexOf("focus:draft"),
+  ];
+  assert.ok(order.every((index) => index >= 0), JSON.stringify(harness.events));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.match(
+    chat,
+    /onReply=\{\(\) => \{\s*if \(detailsMessage\) \{\s*startReplyFromDetails\(detailsMessage\);\s*\}\s*\}\}/,
+  );
+
+  // A non-replyable row leaves details and focus untouched.
+  const blocked = await createDetailsHarness();
+  blocked.startReplyFromDetails({ id: "m1", status: "expired" });
+  assert.deepEqual(blocked.detailsTargetRef.current, { id: "m1" });
+  assert.equal(blocked.bubble.focusCalls.length, 0);
+  assert.equal(blocked.draft.focusCalls.length, 0);
+  assert.deepEqual(blocked.events, []);
+});
+
+test("closeDetails restores focus to the original bubble unless suppressed or detached", async () => {
+  const harness = await createDetailsHarness();
+  harness.closeDetails();
+  assert.equal(harness.detailsTargetRef.current, null);
+  assert.equal(harness.detailsReturnRef.current, null);
+  assert.deepEqual(harness.bubble.focusCalls, [{ preventScroll: true }]);
+  assert.ok(harness.events.includes("details:null"));
+  assert.ok(harness.events.includes("copyError:"));
+
+  const noRestore = await createDetailsHarness();
+  noRestore.closeDetails({ restoreFocus: false });
+  assert.equal(noRestore.detailsTargetRef.current, null);
+  assert.equal(noRestore.detailsReturnRef.current, null);
+  assert.equal(noRestore.bubble.focusCalls.length, 0);
+
+  const detached = await createDetailsHarness();
+  detached.bubble.isConnected = false;
+  detached.closeDetails();
+  assert.equal(detached.bubble.focusCalls.length, 0);
+});
+
+class EscapeDoc {
+  activeElement: FakeFocusButton | null = null;
+  private readonly listeners = new Map<
+    string,
+    Set<(event: unknown) => void>
+  >();
+
+  addEventListener(type: string, listener: (event: unknown) => void): void {
+    const set = this.listeners.get(type) ?? new Set<(event: unknown) => void>();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  emit(type: string, event: unknown): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) {
+      listener(event);
+    }
+  }
+}
+
+class FakeFocusButton {
+  disabled = false;
+  hidden = false;
+  rects = 1;
+  focusCalls = 0;
+  private readonly doc: EscapeDoc;
+  constructor(doc: EscapeDoc) {
+    this.doc = doc;
+  }
+
+  focus(): void {
+    this.focusCalls += 1;
+    this.doc.activeElement = this;
+  }
+
+  getClientRects(): DOMRectList {
+    return { length: this.rects } as unknown as DOMRectList;
+  }
+
+  matches(selector: string): boolean {
+    return selector.startsWith("button:not([disabled])")
+      ? !this.disabled
+      : false;
+  }
+
+  getAttribute(_name: string): string | null {
+    return null;
+  }
+}
+
+class FakeFocusRoot {
+  readonly children: FakeFocusButton[] = [];
+  isConnected = true;
+
+  querySelector(selector: string): FakeFocusButton | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  querySelectorAll(selector: string): FakeFocusButton[] {
+    return this.children.filter((child) => child.matches(selector));
+  }
+
+  contains(node: unknown): boolean {
+    return node === this || this.children.includes(node as FakeFocusButton);
+  }
+}
+
+test("Escape closes details and restores focus to the original bubble", async () => {
+  const harness = await createDetailsHarness();
+  const doc = new EscapeDoc();
+  const root = new FakeFocusRoot();
+  const backButton = new FakeFocusButton(doc);
+  root.children.push(backButton);
+
+  const g = globalThis as unknown as Record<string, unknown>;
+  const saved = g.document;
+  g.document = doc;
+  try {
+    const cleanup = installDialogFocus(
+      root as unknown as HTMLElement,
+      harness.closeDetails,
+    );
+    assert.equal(doc.activeElement, backButton);
+
+    const event = {
+      key: "Escape",
+      shiftKey: false,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      defaultPrevented: false,
+      preventDefault() {
+        event.defaultPrevented = true;
+      },
+    };
+    doc.emit("keydown", event);
+
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(harness.detailsTargetRef.current, null);
+    assert.equal(harness.detailsReturnRef.current, null);
+    assert.deepEqual(harness.bubble.focusCalls, [{ preventScroll: true }]);
+    cleanup();
+  } finally {
+    if (saved === undefined) {
+      delete g.document;
+    } else {
+      g.document = saved;
+    }
+  }
+});
+
+test("backRouter prioritizes details and falls through to chat pop after close", async () => {
+  const backStart = chat.indexOf("platform.subscribeBackButton(() => {");
+  const backEnd = chat.indexOf("onBackRef.current();", backStart);
+  assert.ok(backStart >= 0 && backEnd > backStart);
+  const backBody = chat.slice(backStart, backEnd);
+  const detailsAt = backBody.indexOf("if (detailsTargetRef.current)");
+  const linkAt = backBody.indexOf("if (linkTargetRef.current)");
+  assert.ok(detailsAt >= 0, "details back branch missing");
+  assert.ok(linkAt > detailsAt, "details must precede other overlay back branches");
+  assert.match(
+    backBody.slice(detailsAt, linkAt),
+    /if \(detailsTargetRef\.current\) \{\s*closeDetails\(\);\s*return true;\s*\}/,
+  );
+
+  const harness = await createDetailsHarness();
+  const router = createBackRouter(() => {
+    assert.fail("chat details back must consume the press");
+  });
+  const pageCalls: string[] = [];
+  router.subscribe(() => {
+    pageCalls.push("chat-pop");
+    return true;
+  });
+  router.subscribe(() => {
+    if (harness.detailsTargetRef.current) {
+      harness.closeDetails();
+      return true;
+    }
+    return false;
+  });
+
+  assert.equal(router.tryDispatch(), true);
+  assert.deepEqual(pageCalls, []);
+  assert.equal(harness.detailsTargetRef.current, null);
+  assert.deepEqual(harness.bubble.focusCalls, [{ preventScroll: true }]);
+
+  // Once details are closed, the same press reaches the chat pop handler.
+  assert.equal(router.tryDispatch(), true);
+  assert.deepEqual(pageCalls, ["chat-pop"]);
 });
