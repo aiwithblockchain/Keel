@@ -1,18 +1,18 @@
 # 图片消息复制（Copy image）· 高保真规格（2027-01-02）
 
 - 日期：2027-01-02
-- 状态：设计线定稿（Steven），随本项设计稿提交独立评审；评审通过前不编码、不 commit/push、不 bump。
+- 状态：设计线定稿（Steven），随本项设计稿提交独立评审；评审通过前不编码、不 commit/push、不 bump。**修订 60 r2（2027-01-02 实现对齐回填，Vera 快审）**：outbox MIME 口径改为「`previewPath` 存在时 MIME 为 `image/jpeg`（picker 预览 JPEG）；仅回退 `source.path` 时取 `source.mime`」、outbox 可点要求 `path` 与 `mime` 同时非空；适配器签名为位置参数 `writeImageToClipboard(path: string, mime: string): Promise<boolean>`，仅壳命令 `clipboard_write_image` 用 `{ path, mime }` 对象参数（见 §1.2、§2.3、§3.2、§7、§12）。
 - 口径来源：总架构师 2027-01-02 下发、主 PM 转达的用户拍板（独立菜单项 A1；仅图片且已就绪可点；保留 Copy 文字语义；不做保存相册/分享/粘贴发送/自动清剪贴板）；技术调研见 `_meta/image-copy-research-20270102.md` §0/§4/§5（opus，只读）。
 - 配套：[高保真 HTML](image-copy-hifi-20270102.html)（33 帧）· [文案表](image-copy-copy-20270102.md)
 - 基线：长按消息菜单既有规格 [message-longpress-menu-hifi-20261231.md](message-longpress-menu-hifi-20261231.md)（4 项菜单）与 [quoted-image-thumbnail-hifi-20270102.md](quoted-image-thumbnail-hifi-20270102.md)（同会话相邻批次，不改其画面）。
-- 实现事实基线（2027-01-02 只读核对）：`packages/ui/src/ChatScreen.tsx:219-224`（`messageMenuItemCount`）、`:6300-6385`（菜单 JSX）、`:2704-2758`（复制处理）、`:4859-4866`（`messageMenuCopyText`）、`:5266-5276`（`previewId` 与本地 seed）、`:5570-5600`（outbox 图片打开查看器取 `previewPath ?? source?.path`）；`packages/ui/src/messageMenu.ts:2-6/47-50`（184 / 48 / 8 / gap 4 / margin 12 与估高）；`packages/ui/src/styles.css:4076-4174`（`.msg-menu` 系列）、`:1544-1565`（`.ob-toast`）；`packages/ui/src/i18n.ts:1759-1764 / 2886-2891`（`report.*` 文案）。
+- 实现事实基线（2027-01-02 只读核对）：`packages/ui/src/ChatScreen.tsx:219-224`（`messageMenuItemCount`）、`:6300-6385`（菜单 JSX）、`:2704-2758`（复制处理）、`:4859-4866`（`messageMenuCopyText`）、`:5266-5276`（`previewId` 与本地 seed）、`:5570-5600`（outbox 图片打开查看器取 `previewPath ?? source?.path`）；`packages/ui/src/messageMenu.ts:2-6/47-50`（184 / 48 / 8 / gap 4 / margin 12 与估高）；`packages/ui/src/styles.css:4076-4174`（`.msg-menu` 系列）、`:1544-1565`（`.ob-toast`）；`packages/ui/src/i18n.ts:1759-1764 / 2886-2891`（`report.*` 文案）。落码后对齐（2027-01-02 只读核对已提交实现）：`packages/ui/src/ChatScreen.tsx:2748-2777`（`messageMenuImageTarget`：outbox `path = previewPath ?? source?.path`、`mime = previewPath ? "image/jpeg" : source?.mime`，`path && mime` 才返回；已落库 `state.path` 与 `state.mime` 同时非空）、`:2785-2817`（`copyImageFromMenu`，`:2805` 以位置参数调用 `writeImage.call(adapter, source.path, source.mime)`）；`packages/ui/src/media.ts:126`（`writeImageToClipboard?(path: string, mime: string): Promise<boolean>`）；`client/ios/src/media.ts:249-262`（适配器内以 `{ path, mime }` 对象参数调 `clipboard_write_image`）。
 
 ## 0. 摘要
 
 1. 图片消息（含带 caption 的图片与乐观 outbox 图片）的长按菜单新增独立项 **Copy image / 复制图片**，位于既有 **Copy 之后、Info 之前**：`Reply / Copy / Copy image / Info / Copy address`（入站 5 项）；出站 4 项（无 Copy address）；outbox 图片 2 项（Copy / Copy image）。文本、语音消息菜单不变。
 2. **仅 `kind = image` 的附件显示该行**；可点条件 = **气泡当前显示的图片已就绪**（与气泡同一份就绪判定）；未下载 / 下载中 / 加载失败 / 媒体已清除或过期不可用 → 禁用灰态（`disabled` + `aria-disabled="true"` + `opacity: 0.4`，与 Copy 相同），仍占行位。
 3. **既有 Copy 语义不变**：带 caption 的图片，Copy 复制 caption 文字，Copy image 复制图片本身；纯图 Copy 仍禁用。两个动作互不影响。
-4. 点击 Copy image → 经壳侧原生命令 `clipboard_write_image({ path, mime })` 把**气泡当前显示的已就绪图片文件**写入系统剪贴板（不额外下载、不升级原图）；`path` 取自就绪状态的 `path`（`MediaDownloadState.ready.path` / `LocalMediaSeed.path`；outbox 取 `previewPath ?? source?.path`，见 §1.2）。成功：关闭菜单 + Toast `Image copied.` /「图片已复制。」；失败：菜单保持打开、就地 `role="alert"` `Couldn’t copy this image.` /「复制图片失败。」，不弹 Toast、不写日志、失败关闭。
+4. 点击 Copy image → 经壳侧原生命令 `clipboard_write_image({ path, mime })` 把**气泡当前显示的已就绪图片文件**写入系统剪贴板（不额外下载、不升级原图）；`path` 取自就绪状态的 `path`（`MediaDownloadState.ready.path` / `LocalMediaSeed.path`；outbox 取 `previewPath ?? source?.path`，MIME 取 `previewPath ? "image/jpeg" : source?.mime`，见 §1.2）。成功：关闭菜单 + Toast `Image copied.` /「图片已复制。」；失败：菜单保持打开、就地 `role="alert"` `Couldn’t copy this image.` /「复制图片失败。」，不弹 Toast、不写日志、失败关闭。
 5. 不新增 CSS 规则、主题 token、系统权限、服务端/契约/内核改动；只新增 1 个 20px 线图标 `CopyImageIcon`、3 个 `report.*` 文案键，并更新 `messageMenuItemCount` 的按图片条件计数（5 项估高 248px，DOM 实测 250px）。
 6. 菜单定位算法不变（气泡上方优先、下方回退、12px 边距夹紧、`max-height: vh − 24px` 内部滚动）；320px、200% 字号、小视口/键盘弹出下不横向溢出、不截断、可滚动到达全部 5 项。
 7. 隐私与门控：只允许复制**已揭示且已就绪**的图片；自动解密关闭的信封态不渲染 `.msg` 气泡、不弹菜单、不显示 Copy image、不触发下载或自动 reveal；iOS 写 `UIPasteboard` 用 `localOnly: true`（不随通用剪贴板同步到其它 Apple 设备）；Android 用 `ClipData.newUri` + 既有 FileProvider 指向独立 clipboard staging（不进相册/MediaStore），随 Keel 既有明文清理口径在锁屏/退出/擦除时清除；不自动清剪贴板。
@@ -36,7 +36,7 @@
 | 目标 | 是否显示 Copy image | 可点（已就绪）判定 | 复制对象 |
 |---|---|---|---|
 | 已落库图片消息（入站/出站） | `messageBodyKind(effectiveMessage) === "attachment"` 且 `effectiveMessage.attachments?.[0]?.kind === "image"` | 气泡当前显示的图片状态为 `ready`：`viewWithLocalCopy(downloads[previewId], seed)?.phase === "ready"`，其中 `previewId = attachment.previewMediaId ?? attachment.mediaId`，`seed = staleSeeds.has(message.id) ? undefined : localMedia.current.get(message.id)`（与 `IncomingImage` 的 `state` 完全同源） | 该就绪状态的 `{ path, mime }`：`path` 为原始本地路径（`MediaDownloadState.ready.path` / `LocalMediaSeed.path`，与 `url: displayUrl(path)` 同源；见下方「复制源 path 的数据来源」），`mime` 为该就绪状态的 `mime` |
-| 乐观 outbox 图片（`OutboxItem.kind === "image"`） | 恒显示（`kind === "image"`） | `item.previewPath ?? item.source?.path` 非空（与 outbox 点击开查看器同一取值） | 该本地预览文件路径（`previewPath ?? source?.path`，预览 JPEG，与 `imageToJpeg` 产出一致），MIME 取 `item.source?.mime` |
+| 乐观 outbox 图片（`OutboxItem.kind === "image"`） | 恒显示（`kind === "image"`） | `path = item.previewPath ?? item.source?.path` 与 `mime = item.previewPath ? "image/jpeg" : item.source?.mime` **同时非空**（`path` 与 outbox 点击开查看器同一取值） | 该本地预览文件路径 `path` + `mime`：**`previewPath` 存在时 MIME 为 `image/jpeg`**（picker 生成的 JPEG 预览，与 `imageToJpeg` 产出一致）；**仅回退 `source?.path` 时取 `item.source?.mime`**（2027-01-02 实现对齐回填） |
 | 文本 / 语音消息 | 不显示 | — | — |
 | 系统行（undecodable / unknown / 已移除） | 无菜单 | — | — |
 | 自动解密关闭、信封未揭示 | 无菜单（信封态不渲染 `.msg` 气泡） | — | — |
@@ -46,8 +46,8 @@
 - **复制源 path 的数据来源（2027-01-02 评审回填 P1-1）**：现状 `MediaDownloadState.ready` 只有 `url`（= `displayUrl(result.path)` = `convertFileSrc(path)`）与 `mime`、**没有本地路径**（`packages/ui/src/media.ts:206-214`；`ChatScreen.tsx:1928-1937` 在 `runDownload` 成功回调里生成 ready 时丢弃了 `result.path`）；`LocalMediaSeed` 也只有 `url`/`mime`（`media.ts:217-224`）；`MediaAdapter` 没有 url→path 方法。因此本项要求：
   1. `packages/ui/src/media.ts`：`MediaDownloadState.ready` 增加 `path: string`（原始本地路径，与 `url` 同源）；`LocalMediaSeed` 增加 `path: string`（发送方 seed 构造时存 `converted.path` / 本地原文件路径；当前 main 无 seed 写入点，但类型与文档需一致，未来 seed 可用）；`viewWithLocalCopy` 在 seed 生效时把 `path` 一并透传到返回的 ready 状态（下载已 ready 时保留其 `path`）。
   2. `packages/ui/src/ChatScreen.tsx`：`runDownload` 的 `.then` 里把 `result.path` 与 `url: media.displayUrl(result.path)` 一起存入 ready 状态（同一来源，不反解 `url`、不从 `url` 猜路径）。
-  3. outbox 沿用 `previewPath ?? source?.path`（本地预览 JPEG 路径；MIME 取 `item.source?.mime`，与 `imageToJpeg` 产出一致）。
-  4. `messageMenuImageTarget` 只从「就绪状态」取 `{ path, mime }`（`viewWithLocalCopy(downloads[previewId], seed)` 的 ready 状态里 `path` + `mime`；outbox 取 `previewPath ?? source?.path` + `source?.mime`）；未就绪返回 `null`。
+  3. outbox 沿用 `previewPath ?? source?.path`（本地预览 JPEG 路径）：**`previewPath` 存在时 MIME 为 `image/jpeg`**（picker 生成的 JPEG 预览，与 `imageToJpeg` 产出一致）；**仅回退 `source?.path` 时 MIME 取 `item.source?.mime`**。`path` 与 `mime` 同时非空才视为可点（P3-2）。
+  4. `messageMenuImageTarget` 只从「就绪状态」取 `{ path, mime }`（`viewWithLocalCopy(downloads[previewId], seed)` 的 ready 状态里 `path` + `mime`；outbox 取 `previewPath ?? source?.path` + `previewPath ? "image/jpeg" : source?.mime`，二者同时非空才返回）；未就绪返回 `null`。
   5. 测试夹具同步：构造 `MediaDownloadState` ready / `LocalMediaSeed` 的既有夹具（`messageReply.test.ts:314`、`media.test.ts:1209/1218/1229` 等）补 `path`；`media.test.ts` 断言 `viewWithLocalCopy` 透传/保留 `path`。
 - **`effectiveMessage`**：`autoDecryptOn` 时即 `message`；关闭时取 `effectiveMessageForViewer(message)`（揭示缓存合并后的消息，`ChatScreen.tsx:2655` 起）。信封未揭示没有菜单，故不存在「从菜单复制未揭示内容」的路径。
 - **不触发下载 / 不升级原图**：点按 Copy image 只读当前已就绪文件；未就绪时该行禁用，不因点按或长按而调用 `startDownload`、不打开查看器、不改变 `downloads` 状态。已就绪但原图尚未下载（若未来 `previewMediaId` 产出）时复制气泡显示的预览，不等待原图。
@@ -61,7 +61,7 @@
 | 入站图片（未就绪/失败/过期不可用） | 可用 | 同上 | **禁用** | 可用 | 可用 | 5 | 248（250） |
 | 入站图片（消息 Expired、纯图、图片仍就绪） | 禁用 | 禁用 | **可用**（首个可用项） | 可用 | 可用 | 5 | 248（250） |
 | 出站已落库图片 | 可用（Expired 禁用） | caption 非空可用；纯图禁用 | **就绪可用 / 未就绪禁用** | 可用 | — | 4 | 200（202） |
-| 乐观 outbox 图片 | — | caption 非空可用；纯图禁用 | **本地预览存在可用** | — | — | 2 | 104（106） |
+| 乐观 outbox 图片 | — | caption 非空可用；纯图禁用 | **本地预览 `path` 与 MIME 同时非空可用** | — | — | 2 | 104（106） |
 | 入站文本 / 语音 | 可用（Expired 禁用） | 文本按正文；语音按 caption | 不显示 | 可用 | 可用 | 4 | 200（202） |
 | 出站文本 / 语音 | 可用（Expired 禁用） | 同上 | 不显示 | 可用 | — | 3 | 152（154） |
 | 乐观 outbox 文本 / 语音 | — | 有文本/caption 可用 | 不显示 | — | — | 1 | 56（58） |
@@ -119,8 +119,8 @@
 - 新增位置：在 Copy 按钮之后、Info 按钮之前插入条件渲染的 Copy image 按钮（仅图片目标）；出站/入站/outbox 共用同一按钮，禁用条件由就绪判定给出。
 - **不新增 CSS 规则**：`.msg-menu` / `.msg-menu-item` / `.msg-menu .report-error` / `.ob-toast` 既有规则已覆盖第 5 项、禁用态、焦点环、换行、滚动与 Toast。
 - 建议辅助函数（供实现与测试命名对齐，非强制）：
-  - `messageMenuImageTarget(target, effectiveMessage)` → `{ path, mime } | null`（从就绪状态取：已落库取 `viewWithLocalCopy(downloads[previewId], seed)` 的 ready 状态 `path` + `mime`；outbox 取 `previewPath ?? source?.path` + `source?.mime`；未就绪返回 null，同时区分「是否图片消息」用于显隐）。
-  - `copyImageFromMenu(target)`：防重入 guard → 经 `messageMenuImageTarget` 取 `{ path, mime }` → 调壳侧适配器 `writeImageToClipboard({ path, mime })` → 成功 `closeMessageMenu()` + `setMessageToast(t.report.imageCopied)`；失败 `setCopyError(t.report.imageCopyFailed)`。
+  - `messageMenuImageTarget(target, effectiveMessage)` → `{ path, mime } | null`（从就绪状态取：已落库取 `viewWithLocalCopy(downloads[previewId], seed)` 的 ready 状态 `path` + `mime`；outbox 取 `previewPath ?? source?.path` + `previewPath ? "image/jpeg" : source?.mime`，`path` 与 `mime` 同时非空才返回；未就绪返回 null，同时区分「是否图片消息」用于显隐）。
+  - `copyImageFromMenu(target)`：防重入 guard → 经 `messageMenuImageTarget` 取 `{ path, mime }` → 以位置参数调壳侧适配器 `writeImageToClipboard(path, mime)`（适配器内再以对象参数调壳命令 `clipboard_write_image({ path, mime })`）→ 成功 `closeMessageMenu()` + `setMessageToast(t.report.imageCopied)`；失败 `setCopyError(t.report.imageCopyFailed)`。
 
 ### 2.4 颜色与对比度
 
@@ -141,9 +141,9 @@
 ### 3.2 点击流程
 
 1. 用户点按 Copy image（或键盘 Enter/Space）。
-2. UI 校验：目标仍为图片、仍已就绪，且就绪状态带 `path` 与 `mime`（`MediaDownloadState.ready.path` / `LocalMediaSeed.path` 或 outbox `previewPath ?? source?.path` + `source?.mime`）；否则不调用壳命令（不应发生：禁用行不可聚焦不可触发；若竞态导致状态失效则按失败处理）。
+2. UI 校验：目标仍为图片、仍已就绪，且就绪状态带 `path` 与 `mime`（`MediaDownloadState.ready.path` / `LocalMediaSeed.path` 与对应 `mime`，二者同时非空；或 outbox `previewPath ?? source?.path` + `previewPath ? "image/jpeg" : source?.mime`，二者同时非空）；否则不调用壳命令（不应发生：禁用行不可聚焦不可触发；若竞态导致状态失效则按失败处理）。
 3. 防重入：一次复制在途时忽略重复点按（内部 ref 守卫）；不显示 spinner、不改按钮文案、不置灰整行（操作通常瞬间完成，避免闪烁）。
-4. 调壳侧适配器 `writeImageToClipboard({ path, mime })` → 原生命令 `clipboard_write_image`（返回布尔；壳侧校验 `path` 必须落在 §6 白名单目录 `received/**` 或 `drafts/**` 内，并校验图片 MIME 魔数与 10 MB 上限，失败关闭）。
+4. 调壳侧适配器 `writeImageToClipboard(path, mime)`（位置参数；适配器内以对象参数 `{ path, mime }` 调原生命令 `clipboard_write_image`，返回布尔；壳侧校验 `path` 必须落在 §6 白名单目录 `received/**` 或 `drafts/**` 内，并校验图片 MIME 魔数与 10 MB 上限，失败关闭）。
 5. **成功**：关闭菜单（既有 `closeMessageMenu()`，焦点回原气泡 `preventScroll: true`）→ 显示 Toast `t.report.imageCopied`（既有 `messageToast` / `.ob-toast` `role="status"` `aria-live="polite"`）。
 6. **失败**（命令返回 `false`、抛错、超时、路径校验不通过）：菜单保持打开；`setCopyError(t.report.imageCopyFailed)`，在列表下方就地显示 `.msg-menu .report-error[role="alert"]`；焦点留在 Copy image 行；不弹 Toast、不关闭菜单；用户可再次点击重试或关闭菜单。卡片增高由既有 ResizeObserver 重测定位。
 
@@ -221,11 +221,11 @@
 | `packages/ui/src/ChatScreen.tsx:6300-6385` | 菜单项：Reply（消息）/ Copy / Info（消息）/ Copy address（入站） | Copy 之后插入条件 Copy image 行（图标 + `t.report.copyImage`）；`disabled` / `aria-disabled` 由就绪判定给出；点击调复制处理 |
 | `packages/ui/src/ChatScreen.tsx:219-224` | `messageMenuItemCount`：outbox 1、入站 4、出站 3 | 按图片条件：outbox 图片 2；入站图片 5；出站图片 4；其余不变（与渲染同一有效消息/判定） |
 | `packages/ui/src/ChatScreen.tsx:1928-1937`（`runDownload` 成功回调） | 生成 ready 状态时只存 `url: media.displayUrl(result.path)`，丢弃 `result.path` | 同一 ready 状态增加 `path: result.path`（原始本地路径，与 `url` 同源）；seed 构造处（未来接入时）存 `converted.path` / 本地原文件路径 |
-| `packages/ui/src/media.ts` | `MediaDownloadState.ready` 只有 `url`/`mime`（无 path）；`LocalMediaSeed` 只有 `url`/`mime`；`viewWithLocalCopy` 不透传 path；`MediaAdapter` 无图片写剪贴板成员 | `MediaDownloadState.ready` 增加 `path: string`；`LocalMediaSeed` 增加 `path: string`；`viewWithLocalCopy` seed 生效时透传 `path`、下载已 ready 时保留其 `path`；`MediaAdapter` 新增可选成员 `writeImageToClipboard?({ path, mime }): Promise<boolean>` |
-| `packages/ui/src/ChatScreen.tsx:2704-2758` 附近 | `copyMessage` / `copyOutboxMessage`（文本）；`copyAddressInMenu` | 新增 `copyImageFromMenu`（或等价）：从就绪状态取 `{ path, mime }` → 壳侧适配器 `writeImageToClipboard`；成功关菜单 + `setMessageToast(t.report.imageCopied)`；失败 `setCopyError(t.report.imageCopyFailed)`；防重入 guard |
+| `packages/ui/src/media.ts` | `MediaDownloadState.ready` 只有 `url`/`mime`（无 path）；`LocalMediaSeed` 只有 `url`/`mime`；`viewWithLocalCopy` 不透传 path；`MediaAdapter` 无图片写剪贴板成员 | `MediaDownloadState.ready` 增加 `path: string`；`LocalMediaSeed` 增加 `path: string`；`viewWithLocalCopy` seed 生效时透传 `path`、下载已 ready 时保留其 `path`；`MediaAdapter` 新增可选成员 `writeImageToClipboard?(path: string, mime: string): Promise<boolean>`（位置参数） |
+| `packages/ui/src/ChatScreen.tsx:2704-2758` 附近 | `copyMessage` / `copyOutboxMessage`（文本）；`copyAddressInMenu` | 新增 `copyImageFromMenu`（或等价）：从就绪状态取 `{ path, mime }` → 以位置参数调壳侧适配器 `writeImageToClipboard(path, mime)`；成功关菜单 + `setMessageToast(t.report.imageCopied)`；失败 `setCopyError(t.report.imageCopyFailed)`；防重入 guard |
 | `packages/ui/src/ChatScreen.tsx:6670-6735` 附近 | `CopyIcon` / `InfoIcon` / `AddressIcon` | 新增 `CopyImageIcon`（§2.2 SVG，20×20、`aria-hidden`） |
 | `packages/ui/src/i18n.ts` `report` 段 | `copy` / `copyFailed` / `messageCopied` | 新增 `copyImage` / `imageCopied` / `imageCopyFailed`（en/zh，见文案表） |
-| 平台适配层（`packages/ui/src/media.ts` `MediaAdapter`） | 无图片写剪贴板成员 | 新增可选成员 `writeImageToClipboard?({ path, mime }): Promise<boolean>`（`path` 来自 ready 状态 `path` 或 outbox `previewPath ?? source?.path`）；壳侧命令 `clipboard_write_image`（iOS/Android 各一实现，见 §6） |
+| 平台适配层（`packages/ui/src/media.ts` `MediaAdapter`） | 无图片写剪贴板成员 | 新增可选成员 `writeImageToClipboard?(path: string, mime: string): Promise<boolean>`（位置参数；`path` 来自 ready 状态 `path` 或 outbox `previewPath ?? source?.path`，`mime` 来自 ready 状态 `mime` 或 outbox `previewPath ? "image/jpeg" : source?.mime`）；壳侧命令 `clipboard_write_image({ path, mime })`（对象参数，iOS/Android 各一实现，见 §6） |
 | `packages/ui/src/styles.css` | `.msg-menu` 184px 多项、`.msg-menu-item`、`.report-error`、`.ob-toast` | **不改**（现有规则直接容纳第 5 项、禁用、焦点、200% 换行与滚动） |
 | 测试 | `packages/ui/test/messageMenu.test.ts`（项数/几何）；`ChatScreen` 复制相关测试；i18n 一致性测试 | 更新项数/估高断言（5 项 248/250）；新增 Copy image 显隐/就绪/成功/失败/outbox/信封门控测试；同步更新构造 `MediaDownloadState` ready / `LocalMediaSeed` 的既有夹具（`messageReply.test.ts:314`、`media.test.ts:1209/1218/1229` 等补 `path`）并断言 `viewWithLocalCopy` 透传/保留 `path`；壳侧单测（iOS UIPasteboard localOnly 调用与 `received/`/`drafts/` 白名单、符号链接/`..` 拒绝、MIME 魔数与 10 MB 上限；Android ClipData URI、FileProvider 白名单、staging 覆盖/清扫/锁擦除）；i18n 三键两语言断言 |
 
@@ -287,7 +287,7 @@
 |---|---|
 | `messageMenu.test.ts` | 项数：入站图片 5 / 出站图片 4 / outbox 图片 2 / 入站文本 4 / 出站文本 3 / outbox 文本 1；估高 248 / 200 / 104；`placeMessageMenu` 在 5 项高度（248/250）下上/下/夹紧/滚动几何不变；184px 宽、gap 4、margin 12 不变 |
 | 菜单渲染测试 | Copy image 仅图片目标出现且位于 Copy 之后、Info 之前；就绪可用 / 未就绪 `disabled` + `aria-disabled="true"`；纯图 Copy 仍禁用；带 caption Copy 仍复制文字；outbox 图片 `previewPath ?? source?.path` 判定；文本/语音菜单无 Copy image |
-| 复制处理测试 | 成功：调用适配器一次、关菜单、Toast `Image copied.`；失败：菜单不关、`role="alert"` `Couldn’t copy this image.`、无 Toast；在途防重入；未就绪不调用适配器；不调用 `startDownload`；信封态无菜单；传给适配器的 `{ path, mime }` 来自就绪状态（入站/出站 ready.path、outbox `previewPath ?? source?.path`），不从 `url` 反解 |
+| 复制处理测试 | 成功：调用适配器一次、关菜单、Toast `Image copied.`；失败：菜单不关、`role="alert"` `Couldn’t copy this image.`、无 Toast；在途防重入；未就绪不调用适配器；不调用 `startDownload`；信封态无菜单；传给适配器的位置参数 `(path, mime)` 来自就绪状态（入站/出站 `ready.path` + `ready.mime`；outbox `previewPath ?? source?.path` + `previewPath ? "image/jpeg" : source?.mime`；`path` 与 `mime` 任一为空不调用），不从 `url` 反解 |
 | 媒体就绪状态测试（`media.test.ts` / `messageReply.test.ts` 等） | `MediaDownloadState.ready.path` 与 `LocalMediaSeed.path` 存在且与 `url` 同源；`viewWithLocalCopy` 在 seed 生效时透传 `path`、下载已 ready 时保留 `path`；构造 ready/seed 的既有夹具补 `path`（`messageReply.test.ts:314`、`media.test.ts:1209/1218/1229` 等） |
 | i18n 测试 | `report.copyImage` / `report.imageCopied` / `report.imageCopyFailed` 两语言存在且与 `report.copy*` 句式一致（`’` U+2019、句点/全角句号） |
 | 壳侧单测（实现批） | iOS：`clipboard_write_image` 白名单（`secure/media-tmp/shell/received/**`、`drafts/**`；拒绝符号链接/`..`/其它目录）、MIME 魔数校验、10 MB 上限、`localOnly: true` 调用、失败返回 false；Android：FileProvider 路径映射（`clipboard_staging`）、源白名单（`media-tmp/shell/received/**`、`drafts/**`；不引用 `kernel` 子树）、staging 覆盖/清扫/锁擦除、`ClipData.newUri`、失败返回 false |
@@ -299,11 +299,11 @@
 2. 仅 `kind = image` 且图片已就绪可点；下载中/失败/未就绪/过期禁用（灰态 + `aria-disabled`）：✅ §1.2/§1.3/§3.1。
 3. 保留 Copy 只复制文字/caption；带 caption 图片 Copy 复制 caption、Copy image 复制图片；纯图 Copy 仍禁用：✅ §3.3。
 4. 成功关菜单 + Toast；失败就地 `role="alert"`：✅ §3.2、§8。
-5. 壳侧 `clipboard_write_image`（iOS `localOnly`；Android `ClipData.newUri` + FileProvider + staging，不进 MediaStore、不依赖 `received/`）：✅ §6；复制源 `path` 取自就绪状态 `MediaDownloadState.ready.path` / `LocalMediaSeed.path`（outbox `previewPath ?? source?.path`），白名单目录 `received/**` 与 `drafts/**` 已列明（§1.2/§6/§7）。
+5. 壳侧 `clipboard_write_image`（iOS `localOnly`；Android `ClipData.newUri` + FileProvider + staging，不进 MediaStore、不依赖 `received/`）：✅ §6；复制源 `path`/`mime` 取自就绪状态 `MediaDownloadState.ready.path` / `.mime`、`LocalMediaSeed.path`（outbox `previewPath ?? source?.path`，MIME `previewPath ? "image/jpeg" : source?.mime`；二者同时非空），白名单目录 `received/**` 与 `drafts/**` 已列明（§1.2/§6/§7）。
 6. 不新增系统权限、不改服务端/契约/内核：✅ §6/§7。
 7. 不做保存相册、分享、粘贴进 Keel 输入框、剪贴板自动清理、语音/文件复制、多选/图集复制：✅ §0/§1.1。
 8. 只复制已揭示且已就绪图片；信封无菜单、不下载、不 reveal；不记录内容/路径/地址/消息 id 到日志；失败关闭：✅ §1.2/§3.4/§6。
-9. outbox 图片显示 Copy image（`previewPath ?? source?.path` 非空即可用）：✅ §1.2/§1.3。
+9. outbox 图片显示 Copy image（`previewPath ?? source?.path` 与 MIME `previewPath ? "image/jpeg" : source?.mime` 同时非空即可用）：✅ §1.2/§1.3。
 10. 5 项菜单几何（估 248 / 实测 250）、320px、200%、小视口夹紧与滚动：✅ §4。
 11. 新 i18n 键精确命名与 en/zh、图标规格、`messageMenuItemCount` 规格：✅ §2.2/§4.1/§8 与文案表。
 12. 文档同步：`docs/design/ui.md`、`docs/design/ui-style-guide.md`（修订 60）、`docs/product/requirements.md`（§4.5 + 对账）、验收单草稿 `_meta/acceptance-image-copy-0.3.84-20270102.md`。
@@ -315,4 +315,5 @@
 - **P3-1（已回填）**：§6「无新明文落盘文件」与 Android staging 新文件矛盾 → 改为「不新增明文目录/生命周期；Android clipboard staging 为既有明文生命周期内的新暂存文件（随锁屏/退出/擦除清理），iOS 仅系统 pasteboard」；验收单 I2 同步。
 - **P3-2（已回填）**：`docs/design/ui.md` 2026-12-25 阶段 3 状态行（原 l.1409）补历史口径注。
 - **P3-3（已回填）**：验收单 H5「轻点 <400ms」改为「按住 <450ms 松开不弹」。
-- 待 Vera 复核。
+- **2027-01-02 实现对齐回填（修订 60 r2）**：1) MIME 口径修正——原稿把 outbox 写作「MIME 取 `item.source?.mime`」；实际 outbox `previewPath` 是 picker 生成的 JPEG 预览（iOS `ios.rs` / Android `describeStaged`），壳按 MIME 校验魔数；正确口径为「`previewPath` 存在时 MIME 为 `image/jpeg`；仅回退 `source.path` 时取 `source.mime`」，且 outbox 可点要求 `path` 与 `mime` 同时非空（`messageMenuImageTarget` 返回 `path && mime ? { path, mime } : null`；已落库同为 `ready.path` 与 `ready.mime` 同时非空）。落点：文首状态与实现基线、§0-4、§1.2 表与条目 3/4、§1.3、§2.3、§3.2、§7、§10、§11、原型 C 段 lede 与规格卡。2) 签名澄清——原稿误把适配器写作对象参数；实际契约为位置参数 `writeImageToClipboard(path: string, mime: string): Promise<boolean>`，只有壳命令 `clipboard_write_image` 才是 `{ path, mime }` 对象参数。落点：文首状态、§2.3、§3.2、§7、§10、§11、原型规格卡。
+- Vera 复核：见下方回填结论。
