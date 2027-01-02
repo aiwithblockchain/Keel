@@ -465,6 +465,9 @@ impl SessionSlot {
     ) {
         let detached = {
             let mut state = self.lock();
+            // An in-flight preview attach owns its guard until `build_session`
+            // unwinds; this barrier makes that build's install fail, and its
+            // stop then removes the registry entry and detaches the preview.
             state.halt_generation = state.generation;
             // Nothing was running: a stray stop must stay silent, or a user who
             // never opened the scanner would get a failure card.
@@ -639,12 +642,72 @@ pub fn active() -> &'static Arc<SessionSlot> {
     ACTIVE.get_or_init(|| Arc::new(SessionSlot::new()))
 }
 
-/// Whether a scanner preview layer is attached to the main window right now.
-/// Main thread only: the iOS preview registry is thread-local and every
-/// attach/detach runs on the main thread.
+/// Raised from the start of a preview attach until the session registry owns
+/// the preview (or the attach rolls back). Main thread only in production, but
+/// atomic so the guard's release is visible to any caller of
+/// [`preview_active_on_main`].
+static PREVIEW_ATTACHING: AtomicBool = AtomicBool::new(false);
+
+fn preview_attaching() -> bool {
+    PREVIEW_ATTACHING.load(Ordering::SeqCst)
+}
+
+/// Main-thread guard for the in-flight part of a preview attach. It is raised
+/// before any device setup or window-surface clear and lowered on every exit
+/// (error, failed start, timeout cleanup, panicked build or hand-off), so the
+/// theme bridge never paints over a half-built preview and regains the
+/// background as soon as the attach is over.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) struct PreviewAttachGuard {
+    raised: bool,
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+impl PreviewAttachGuard {
+    pub(crate) fn begin() -> Self {
+        let previously = PREVIEW_ATTACHING.swap(true, Ordering::SeqCst);
+        debug_assert!(!previously, "overlapping preview attach guards");
+        let _ = previously;
+        Self { raised: true }
+    }
+
+    pub(crate) fn is_raised(&self) -> bool {
+        self.raised && preview_attaching()
+    }
+
+    /// Runs the window-surface clearing step with the guard already visible to
+    /// [`preview_active_on_main`], so a theme repaint can never land between
+    /// the guard and the clear.
+    pub(crate) fn clear_surfaces<R>(&self, clear: impl FnOnce() -> R) -> R {
+        debug_assert!(self.is_raised());
+        clear()
+    }
+}
+
+impl Drop for PreviewAttachGuard {
+    fn drop(&mut self) {
+        if self.raised {
+            PREVIEW_ATTACHING.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Runs `build` with the preview attach guard raised. The iOS build path and
+/// the host tests share this wrapper: the guard is visible before `build` runs
+/// and is released on return, error and unwind.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn with_preview_attaching<R>(build: impl FnOnce(&PreviewAttachGuard) -> R) -> R {
+    let guard = PreviewAttachGuard::begin();
+    build(&guard)
+}
+
+/// Whether a scanner preview layer is attached to the main window right now,
+/// including an attach that is still being built or cleared on the main
+/// thread. Main thread only in production: the iOS preview registry is
+/// thread-local and every attach/detach runs on the main thread.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn preview_active_on_main() -> bool {
-    imp::preview_active_on_main()
+    preview_attaching() || imp::preview_active_on_main()
 }
 
 /// Stops the camera for a boundary that must not report anything to the UI
@@ -1225,5 +1288,56 @@ mod tests {
         assert!(is_locked());
         unlock_vault();
         assert!(!is_locked());
+    }
+
+    #[test]
+    fn preview_attach_guard_is_visible_as_soon_as_build_starts() {
+        let _serial = test_serial();
+        assert!(!preview_active_on_main());
+        // `build_session` runs inside this wrapper: ThemeBridge logs and
+        // repaints query `preview_active_on_main`, which must already be true
+        // at the very start of the build, before any surface is cleared.
+        let visible_at_start = with_preview_attaching(|_guard| preview_active_on_main());
+        assert!(visible_at_start);
+        assert!(!preview_active_on_main());
+    }
+
+    #[test]
+    fn preview_attach_guard_is_released_on_failure_and_unwind() {
+        let _serial = test_serial();
+        assert!(!preview_active_on_main());
+        // A failed build returns through `?`/`Err`; the guard must not linger
+        // and keep ThemeBridge from restoring the background.
+        let result: Result<(), &'static str> = with_preview_attaching(|guard| {
+            guard.clear_surfaces(|| {});
+            Err("camera unavailable")
+        });
+        assert!(result.is_err());
+        assert!(!preview_active_on_main());
+
+        // A panicked build unwinds through the same Drop path.
+        let panicked = std::panic::catch_unwind(|| {
+            with_preview_attaching(|_guard| -> () { panic!("build failed") })
+        });
+        assert!(panicked.is_err());
+        assert!(!preview_active_on_main());
+    }
+
+    #[test]
+    fn preview_attach_guard_is_raised_before_surfaces_are_cleared() {
+        let _serial = test_serial();
+        let mut events = Vec::new();
+        let result: Result<(), &'static str> = with_preview_attaching(|guard| {
+            events.push(("guard", preview_active_on_main()));
+            // `insert_preview` clears ancestors, scroll view and under-page
+            // background only through this guarded step, as its last action.
+            guard.clear_surfaces(|| {
+                events.push(("clear", preview_active_on_main()));
+            });
+            Ok(())
+        });
+        assert!(result.is_ok());
+        assert_eq!(events, vec![("guard", true), ("clear", true)]);
+        assert!(!preview_active_on_main());
     }
 }

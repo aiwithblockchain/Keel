@@ -152,6 +152,13 @@ static void KeelCollectWebViews(UIView *view, NSMutableArray<WKWebView *> *webVi
 }
 
 static void KeelApplyBackgroundOnMain(BOOL dark) {
+    // The scanner preview owns the transparent window surfaces for the whole
+    // attach, including the in-flight build/clear window before its session is
+    // registered. Never paint an opaque background over it, whatever path
+    // reaches here.
+    if (keel_ios_theme_preview_active()) {
+        return;
+    }
     UIWindow *window = KeelMainWindow();
     if (window == nil) {
         return;

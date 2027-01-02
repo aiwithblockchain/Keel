@@ -428,12 +428,19 @@ unsafe fn restore_color(snapshot: Option<[f64; 4]>) -> *mut AnyObject {
 ///
 /// The layer goes into the outermost non-window view's layer (the window root
 /// view) at index 0: above that view's own background and below every subview,
-/// the WebView included.
+/// the WebView included. Snapshots are taken first, the layer is inserted,
+/// and the surfaces are cleared as the final step, only through `guard` so the
+/// theme bridge already sees the preview during the clear.
 ///
 /// # Safety
 ///
-/// Must run on the main thread with the window's live WKWebView.
-unsafe fn insert_preview(view: &AnyObject, session: &AVCaptureSession) -> PreviewAttachment {
+/// Must run on the main thread with the window's live WKWebView, with `guard`
+/// raised on the main thread.
+unsafe fn insert_preview(
+    view: &AnyObject,
+    session: &AVCaptureSession,
+    guard: &super::PreviewAttachGuard,
+) -> PreviewAttachment {
     let clear: *mut AnyObject = msg_send![objc2::class!(UIColor), clearColor];
 
     // Walk up from the WebView and stop at the window. A scene-based
@@ -449,8 +456,6 @@ unsafe fn insert_preview(view: &AnyObject, session: &AVCaptureSession) -> Previe
         let was_opaque: bool = msg_send![cursor, isOpaque];
         let raw_background: *mut AnyObject = msg_send![cursor, backgroundColor];
         let background = snapshot_color(raw_background);
-        let _: () = msg_send![cursor, setOpaque: false];
-        let _: () = msg_send![cursor, setBackgroundColor: clear];
         cleared.push(ClearedView {
             view: cursor,
             was_opaque,
@@ -472,8 +477,6 @@ unsafe fn insert_preview(view: &AnyObject, session: &AVCaptureSession) -> Previe
         scroll_was_opaque = msg_send![scroll, isOpaque];
         let raw_scroll_background: *mut AnyObject = msg_send![scroll, backgroundColor];
         scroll_background = snapshot_color(raw_scroll_background);
-        let _: () = msg_send![scroll, setOpaque: false];
-        let _: () = msg_send![scroll, setBackgroundColor: clear];
     }
 
     let mut under_page_cleared = false;
@@ -483,7 +486,6 @@ unsafe fn insert_preview(view: &AnyObject, session: &AVCaptureSession) -> Previe
     if responds {
         let raw_under_page: *mut AnyObject = msg_send![view, underPageBackgroundColor];
         under_page_background = snapshot_color(raw_under_page);
-        let _: () = msg_send![view, setUnderPageBackgroundColor: clear];
         under_page_cleared = true;
     }
 
@@ -513,6 +515,24 @@ unsafe fn insert_preview(view: &AnyObject, session: &AVCaptureSession) -> Previe
     let _: () = msg_send![&*preview, setVideoGravity: &*gravity];
     let sublayer = &*preview;
     let _: () = msg_send![host_layer, insertSublayer: sublayer, atIndex: 0u32];
+
+    // Clearing is the last step and runs under the attach guard, so a
+    // `keelSystemBars` repaint can never land on transparent surfaces.
+    guard.clear_surfaces(|| unsafe {
+        for cleared in &cleared {
+            let target: &AnyObject = &*cleared.view;
+            let _: () = msg_send![target, setOpaque: false];
+            let _: () = msg_send![target, setBackgroundColor: clear];
+        }
+        if !scroll.is_null() {
+            let _: () = msg_send![scroll, setOpaque: false];
+            let _: () = msg_send![scroll, setBackgroundColor: clear];
+        }
+        if under_page_cleared {
+            let _: () = msg_send![view, setUnderPageBackgroundColor: clear];
+        }
+    });
+
     PreviewAttachment {
         preview,
         cleared,
@@ -620,6 +640,20 @@ fn build_on_main(
 unsafe fn build_session(
     view: *const AnyObject,
 ) -> Result<(u64, Arc<super::Status>), BuildFailure> {
+    // The guard is raised before any device setup and before `insert_preview`
+    // clears a surface; every early return below drops it, and on success the
+    // registry entry keeps the preview active once the guard is gone.
+    super::with_preview_attaching(|guard| unsafe { build_session_attaching(view, guard) })
+}
+
+/// # Safety
+///
+/// Same contract as [`build_session`]; `guard` is the attach guard raised for
+/// this build and must still be alive.
+unsafe fn build_session_attaching(
+    view: *const AnyObject,
+    guard: &super::PreviewAttachGuard,
+) -> Result<(u64, Arc<super::Status>), BuildFailure> {
     let view = &*view;
     let device = default_device().ok_or(BuildFailure::NoCamera)?;
     let session = AVCaptureSession::new();
@@ -669,7 +703,7 @@ unsafe fn build_session(
     // needs the latest one.
     unsafe { video_output.setAlwaysDiscardsLateVideoFrames(true) };
 
-    let attachment = insert_preview(view, &session);
+    let attachment = insert_preview(view, &session, guard);
     session.startRunning();
     if !session.isRunning() {
         detach_preview(view, attachment);
